@@ -2,7 +2,7 @@
 # - SSM: Session Manager 접속과 배포 명령(Run Command)을 받는다. 22번 포트를 열지 않는다.
 # - ECR: tikkle-be 저장소 하나에서만 이미지를 받는다(옛 구성은 계정 전체 읽기였다).
 # - SSM Parameter Store: /tikkle/prod 아래 비밀값만 읽는다. 복호화는 SSM을 거칠 때만.
-# CloudWatch 로그·지표 권한은 관측 단계(4-9)에서 더한다.
+# - CloudWatch Logs: 앱 로그 그룹(/tikkle/app)에 로그를 쓰기만 한다. Docker 의 awslogs 드라이버가 이 역할로 쓴다.
 
 data "aws_iam_policy_document" "api_server_assume" {
   statement {
@@ -66,6 +66,15 @@ data "aws_iam_policy_document" "api_server" {
       variable = "kms:ViaService"
       values   = ["ssm.${local.region}.amazonaws.com"]
     }
+  }
+
+  statement {
+    sid     = "WriteAppLogs"
+    actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = [
+      "arn:aws:logs:${local.region}:${local.account_id}:log-group:${local.app_log_group_name}",
+      "arn:aws:logs:${local.region}:${local.account_id}:log-group:${local.app_log_group_name}:*",
+    ]
   }
 }
 
