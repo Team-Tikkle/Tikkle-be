@@ -21,6 +21,7 @@ public class UpbitTradePollingScheduler {
 
     private final PaymentEventRepository paymentEventRepository;
     private final UpbitTradePollingProcessor tradePollingProcessor;
+    private final PollerHeartbeat pollerHeartbeat;
 
     @Scheduled(fixedDelay = 10000)
     public void pollTradeStatus() {
@@ -34,5 +35,7 @@ public class UpbitTradePollingScheduler {
                 log.error("[UpbitTradePollingScheduler] 폴링 중 예외 발생 - eventId: {}", event.getId(), e);
             }
         }
+        // 한 바퀴를 끝까지 돌았을 때만 기록한다. 원장을 읽지 못하면 여기까지 오지 않는다
+        pollerHeartbeat.recordTradePoll();
     }
 }
