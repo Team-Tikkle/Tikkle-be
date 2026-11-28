@@ -6,6 +6,7 @@ import com.tikkle.investment.scheduler.CoinSyncScheduler;
 import com.tikkle.investment.service.TargetCoinRecommendationService;
 import com.tikkle.notification.service.PushNotificationService;
 import com.tikkle.payment.scheduler.PendingOrderExpirationScheduler;
+import com.tikkle.payment.scheduler.PollerHeartbeat;
 import com.tikkle.payment.scheduler.UpbitDepositPollingScheduler;
 import com.tikkle.payment.scheduler.UpbitTradePollingScheduler;
 import com.tikkle.payment.service.AiClassificationService;
@@ -50,6 +51,10 @@ public abstract class IntegrationTest {
 
     @MockitoBean
     protected UpbitTradePollingScheduler upbitTradePollingScheduler;
+
+    // 1분마다 폴러 하트비트 줄을 남기는 작업. 폴러가 가짜라 테스트에서는 늘 "돌지 않음"이 찍히므로 같이 가짜로 둔다
+    @MockitoBean
+    protected PollerHeartbeat pollerHeartbeat;
 
     @MockitoBean
     protected PendingOrderExpirationScheduler pendingOrderExpirationScheduler;

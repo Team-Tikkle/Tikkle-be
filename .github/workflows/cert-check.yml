@@ -1,0 +1,36 @@
+name: Tikkle Certificate Check
+
+# api.tikkle.xyz 의 TLS 인증서가 곧 만료되는지 하루 한 번 본다.
+# 인증서는 서버의 certbot 이 자동으로 갱신한다(만료 30일 전부터). 갱신이 실패해도 Let's Encrypt 는 더 이상
+# 만료 메일을 보내지 않고, Route 53 헬스 체크도 인증서 유효성은 보지 않는다. 그래서 여기서 남은 날수를 보고,
+# 20일 미만이면 실패로 끝낸다 — GitHub 가 예약 실행 실패를 메일로 알린다.
+on:
+  schedule:
+    - cron: "0 0 * * *" # 매일 09:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: 인증서 남은 날수
+        env:
+          HOST: api.tikkle.xyz
+          MIN_DAYS: "20"
+        run: |
+          end="$(echo | openssl s_client -connect "$HOST:443" -servername "$HOST" 2>/dev/null | openssl x509 -noout -enddate | cut -d= -f2)"
+          if [ -z "$end" ]; then
+            echo "::error::$HOST 에서 인증서를 읽지 못했다"
+            exit 1
+          fi
+          days=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+          echo "만료: $end (남은 날 ${days}일)"
+          if [ "$days" -lt "$MIN_DAYS" ]; then
+            echo "::error::인증서가 ${days}일 뒤 만료된다. 서버에서 certbot 갱신(타이머·로그)을 확인한다"
+            exit 1
+          fi

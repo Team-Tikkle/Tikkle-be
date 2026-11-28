@@ -17,7 +17,7 @@ variable "budget_emails" {
 }
 
 variable "heartbeat_and_healthz_alarms_enabled" {
-  description = "폴러 하트비트·밖에서 보는 헬스 알람이 메일을 보낼지. 앱이 하트비트 줄을 남기도록 배포되고 서버 nginx에 /healthz가 들어간 뒤에 true로 바꾼다 — 그 전에는 신호가 없어 늘 경보 상태다"
+  description = "폴러 하트비트·밖에서 보는 헬스 알람이 메일을 보낼지. 신호(앱의 하트비트 줄, 서버 nginx의 /healthz)가 없을 때는 늘 경보 상태라 false로 끈다 — 새 서버를 처음 띄울 때 등"
   type        = bool
-  default     = false
+  default     = true
 }

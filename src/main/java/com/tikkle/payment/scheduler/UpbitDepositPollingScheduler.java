@@ -19,6 +19,7 @@ import java.util.List;
 public class UpbitDepositPollingScheduler {
     private final PaymentEventRepository paymentEventRepository;
     private final UpbitDepositPollingProcessor depositPollingProcessor;
+    private final PollerHeartbeat pollerHeartbeat;
 
     @Scheduled(fixedDelay = 3000)
     public void pollDepositStatus() {
@@ -32,5 +33,7 @@ public class UpbitDepositPollingScheduler {
                 log.error("[UpbitDepositPollingScheduler] 폴링루프 개별 이벤트 처리 중 예외 - eventId: {}", event.getId(), e);
             }
         }
+        // 한 바퀴를 끝까지 돌았을 때만 기록한다. 원장을 읽지 못하면 여기까지 오지 않는다
+        pollerHeartbeat.recordDepositPoll();
     }
 }
