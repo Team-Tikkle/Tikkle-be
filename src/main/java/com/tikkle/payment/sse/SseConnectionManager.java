@@ -38,6 +38,8 @@ public class SseConnectionManager {
         emitter.onTimeout(() -> {
             log.warn("[SseConnectionManager] SSE 커넥션 타임아웃 - eventId: {}", eventId);
             emitters.remove(eventId, emitter);
+            // 직접 닫지 않으면 스프링이 시간 초과 예외로 처리해 이미 열린 스트림에 오류 응답을 쓰려 한다
+            emitter.complete();
         });
         emitter.onError((e) -> {
             if (isDisconnected(e)) {
