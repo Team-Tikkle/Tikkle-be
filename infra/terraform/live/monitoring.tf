@@ -163,15 +163,17 @@ resource "aws_cloudwatch_log_metric_filter" "app" {
 }
 
 # ── 로그 경보 ─────────────────────────────────────────────────────────
+# 메일은 바로 봐야 할 때만 보낸다: 오류가 이어지거나 쌓일 때. 요청 하나가 남긴 오류 몇 줄로는 울리지 않는다.
 
 resource "aws_cloudwatch_metric_alarm" "app_errors" {
   alarm_name          = "tikkle-app-errors"
-  alarm_description   = "${local.alarm_prefix} 앱 ERROR 로그가 5분에 5줄 이상. /tikkle/app 로그를 본다"
+  alarm_description   = "${local.alarm_prefix} 앱 ERROR 로그가 이어진다(5분 창 3개 중 2개에서 5줄 이상). /tikkle/app 로그를 본다"
   namespace           = local.metric_namespace
   metric_name         = aws_cloudwatch_log_metric_filter.app["app_errors"].metric_transformation[0].name
   statistic           = "Sum"
   period              = 300
-  evaluation_periods  = 1
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
   threshold           = 5
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
@@ -181,13 +183,13 @@ resource "aws_cloudwatch_metric_alarm" "app_errors" {
 
 resource "aws_cloudwatch_metric_alarm" "sms_send_failed" {
   alarm_name          = "tikkle-sms-send-failed"
-  alarm_description   = "${local.alarm_prefix} 인증문자 발송 실패. CoolSMS API 키의 허용 IP·발신번호·잔액을 본다"
+  alarm_description   = "${local.alarm_prefix} 인증문자 발송 실패가 15분에 3건 이상. CoolSMS API 키의 허용 IP·발신번호·잔액을 본다"
   namespace           = local.metric_namespace
   metric_name         = aws_cloudwatch_log_metric_filter.app["sms_send_failed"].metric_transformation[0].name
   statistic           = "Sum"
-  period              = 300
+  period              = 900
   evaluation_periods  = 1
-  threshold           = 1
+  threshold           = 3
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
