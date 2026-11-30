@@ -9,6 +9,7 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -78,6 +79,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(ErrorCode.FILE_SIZE_EXCEEDED.getHttpStatus())
                 .body(ApiResponse.error(ErrorCode.FILE_SIZE_EXCEEDED));
+    }
+
+    // 클라이언트가 이미 연결을 끊어 응답을 쓸 수 없을 때 (SSE 구독 중 2차 인증을 하러 앱을 떠난 경우 등)
+    // 보낼 곳이 없으므로 아무것도 쓰지 않는다(null = 처리 끝, 본문 없음). 끊김은 SseConnectionManager가 WARN으로 남긴다
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public ResponseEntity<Void> handleAsyncRequestNotUsableException(AsyncRequestNotUsableException e) {
+        log.debug("[AsyncRequestNotUsableException] 연결이 끊긴 응답 - {}", e.getMessage());
+        return null;
     }
 
     // 그 외 예측하지 못한 모든 서버 에러 (최후의 보루)

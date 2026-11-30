@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -37,9 +38,16 @@ public class SseConnectionManager {
         emitter.onTimeout(() -> {
             log.warn("[SseConnectionManager] SSE 커넥션 타임아웃 - eventId: {}", eventId);
             emitters.remove(eventId, emitter);
+            // 직접 닫지 않으면 스프링이 시간 초과 예외로 처리해 이미 열린 스트림에 오류 응답을 쓰려 한다
+            emitter.complete();
         });
         emitter.onError((e) -> {
-            log.error("[SseConnectionManager] SSE 커넥션 에러 - eventId: {}", eventId, e);
+            if (isDisconnected(e)) {
+                // 2차 인증을 하러 앱을 떠나면 연결은 반드시 끊긴다. 재구독과 FCM으로 복구하는 정상 경로다
+                log.warn("[SseConnectionManager] SSE 연결 끊김 - eventId: {}, 원인: {}", eventId, e.getClass().getSimpleName());
+            } else {
+                log.error("[SseConnectionManager] SSE 커넥션 에러 - eventId: {}", eventId, e);
+            }
             emitters.remove(eventId, emitter);
         });
 
@@ -84,12 +92,22 @@ public class SseConnectionManager {
                     .data(data));
             return true;
         } catch (Exception e) {
-            // 끊긴 연결은 IOException, 이미 완료된 연결은 IllegalStateException 으로 실패한다.
-            // 어느 쪽이든 "전달하지 못했다"일 뿐이므로 밖으로 던지지 않는다. 던지면 호출부의 상태 반영까지 깨진다.
-            log.error("[SseConnectionManager] SSE 발송 실패 - eventId: {}, name: {}", eventId, name, e);
+            // 어느 경우든 "전달하지 못했다"일 뿐이므로 밖으로 던지지 않는다. 던지면 호출부의 상태 반영까지 깨진다.
+            if (isDisconnected(e) || e instanceof IllegalStateException) {
+                // 끊긴 연결은 IOException, 이미 완료된 연결은 IllegalStateException 으로 실패한다. 앱 이탈로 생기는 정상 경로다
+                log.warn("[SseConnectionManager] SSE 발송 실패(연결 끊김) - eventId: {}, name: {}, 원인: {}",
+                        eventId, name, e.getClass().getSimpleName());
+            } else {
+                log.error("[SseConnectionManager] SSE 발송 실패 - eventId: {}, name: {}", eventId, name, e);
+            }
             emitters.remove(eventId, emitter);
             return false;
         }
+    }
+
+    // 컨테이너가 알려 주는 끊긴 클라이언트(AsyncRequestNotUsableException 포함)는 모두 IOException 이다
+    private boolean isDisconnected(Throwable e) {
+        return e instanceof IOException;
     }
 
     /**

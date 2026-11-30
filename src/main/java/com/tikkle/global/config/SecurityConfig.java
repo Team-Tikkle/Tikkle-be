@@ -3,6 +3,7 @@ package com.tikkle.global.config;
 import com.tikkle.global.security.jwt.JwtAuthenticationFilter;
 import com.tikkle.global.security.CustomAccessDeniedHandler;
 import com.tikkle.global.security.CustomAuthenticationEntryPoint;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -59,6 +60,9 @@ public class SecurityConfig {
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> {
+                    // SSE 스트림이 끝나거나 끊기면 컨테이너가 같은 요청을 다시 디스패치한다.
+                    // 원 요청은 이미 인가를 통과했고, JWT 필터는 재디스패치를 건너뛰므로 여기서 막으면 거부 오류만 남는다
+                    auth.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll();
                     auth.requestMatchers(PERMIT_ALL_URLS).permitAll();
                     auth.requestMatchers(HttpMethod.POST, "/api/payments").permitAll();
                     if (isLocal) {
