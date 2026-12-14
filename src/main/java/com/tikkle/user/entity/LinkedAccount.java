@@ -7,6 +7,7 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.ColumnDefault;
 
 @Entity
 @Table(name = "LINKED_ACCOUNTS")
@@ -40,6 +41,7 @@ public class LinkedAccount {
     @Column(length = 20)
     private TwoFactorProvider twoFactorProvider;
 
+    @ColumnDefault("true")
     @Column(name = "is_investment_enabled", nullable = false)
     private boolean isInvestmentEnabled = true;
 
