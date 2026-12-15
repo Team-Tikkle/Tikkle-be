@@ -1,8 +1,13 @@
 package com.tikkle.investment.scheduler;
 
 import com.tikkle.insight.scheduler.MarketTopicScheduler;
+import com.tikkle.investment.entity.AiRecommendationHistory;
 import com.tikkle.investment.entity.Coin;
+import com.tikkle.investment.entity.enums.RiskTolerance;
+import com.tikkle.investment.entity.enums.TrendSensitivity;
+import com.tikkle.investment.repository.AiRecommendationHistoryRepository;
 import com.tikkle.investment.repository.CoinRepository;
+import com.tikkle.investment.service.AiPortfolioService;
 import com.tikkle.notification.service.PushNotificationService;
 import com.tikkle.payment.scheduler.PendingOrderExpirationScheduler;
 import com.tikkle.payment.scheduler.PollerHeartbeat;
@@ -25,15 +30,19 @@ import org.springframework.boot.availability.ApplicationAvailability;
 import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
@@ -44,6 +53,10 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * 서버가 뜰 때 실행되는 작업(코인 메타데이터 동기화, AI 후보 생성)을 검증합니다.
@@ -90,6 +103,9 @@ class StartupJobsTest {
     @MockitoBean
     PushNotificationService pushNotificationService;
 
+    @MockitoSpyBean
+    AiPortfolioService aiPortfolioService;
+
     @Autowired
     CoinSyncScheduler coinSyncScheduler;
 
@@ -97,10 +113,16 @@ class StartupJobsTest {
     CoinRepository coinRepository;
 
     @Autowired
+    AiRecommendationHistoryRepository historyRepository;
+
+    @Autowired
     ApplicationAvailability applicationAvailability;
 
     @Autowired
     DataSource dataSource;
+
+    @Autowired
+    JdbcTemplate jdbcTemplate;
 
     @Autowired
     DatabaseCleaner databaseCleaner;
@@ -165,8 +187,62 @@ class StartupJobsTest {
         assertThat(coinRepository.findAllByIsActiveTrue()).extracting(Coin::getMarket).containsExactly("KRW-BTC");
     }
 
+    @Test
+    @DisplayName("성향 조합 9개가 모두 12시간 안에 만들어졌으면 기동할 때 AI 후보를 다시 만들지 않는다")
+    void skipsStartupGenerationWhenAllCombosAreFresh() {
+        doNothing().when(aiPortfolioService).generateMacroUniverses();
+        saveHistoryForAllCombos(Duration.ofHours(1));
+
+        new AiPortfolioScheduler(aiPortfolioService).onApplicationReady();
+
+        verify(aiPortfolioService, never()).generateMacroUniverses();
+    }
+
+    @Test
+    @DisplayName("한 조합이라도 12시간보다 오래됐으면 기동할 때 AI 후보를 다시 만든다")
+    void generatesOnStartupWhenAnyComboIsStale() {
+        doNothing().when(aiPortfolioService).generateMacroUniverses();
+        saveHistoryForAllCombos(Duration.ofHours(1));
+        setHistoryAge(RiskTolerance.HOLD.name() + ":" + TrendSensitivity.PARTIAL_TREND.name(), Duration.ofHours(13));
+
+        new AiPortfolioScheduler(aiPortfolioService).onApplicationReady();
+
+        verify(aiPortfolioService, times(1)).generateMacroUniverses();
+    }
+
+    @Test
+    @DisplayName("이력이 없으면 기동할 때 AI 후보를 만든다")
+    void generatesOnStartupWhenNoHistory() {
+        doNothing().when(aiPortfolioService).generateMacroUniverses();
+
+        new AiPortfolioScheduler(aiPortfolioService).onApplicationReady();
+
+        verify(aiPortfolioService, times(1)).generateMacroUniverses();
+    }
+
     private void saveCoin(String market) {
         coinRepository.save(Coin.builder().market(market).koreanName(market).englishName(market).build());
+    }
+
+    private void saveHistoryForAllCombos(Duration age) {
+        for (RiskTolerance risk : RiskTolerance.values()) {
+            for (TrendSensitivity trend : TrendSensitivity.values()) {
+                String hashKey = risk.name() + ":" + trend.name();
+                historyRepository.save(AiRecommendationHistory.builder()
+                        .profileHashKey(hashKey)
+                        .fngIndex("50")
+                        .btcDominance("55")
+                        .weeklyTrend("보합")
+                        .candidatesJson("{\"candidates\":[]}")
+                        .build());
+                setHistoryAge(hashKey, age);
+            }
+        }
+    }
+
+    private void setHistoryAge(String hashKey, Duration age) {
+        jdbcTemplate.update("UPDATE ai_recommendation_history SET created_at = ? WHERE profile_hash_key = ?",
+                Timestamp.valueOf(LocalDateTime.now().minus(age)), hashKey);
     }
 
     private static String marketsJson(List<String> markets) {

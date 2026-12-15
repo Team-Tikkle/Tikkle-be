@@ -32,7 +32,8 @@ public class AiPortfolioScheduler {
     }
 
     /**
-     * 서버 부팅 시 최초 1회 즉시 후보군 풀 생성을 트리거하여 초기 공백 상태를 방지합니다.
+     * 서버 부팅 시 후보군 풀이 비어 있거나 오래됐으면 즉시 생성하여 초기 공백 상태를 방지합니다.
+     * 최근 정기 생성 결과가 남아 있으면 건너뛰어, 재배포마다 외부 AI를 다시 호출하지 않습니다.
      * 코인 메타데이터 동기화(CoinSyncScheduler)가 끝난 뒤 실행되어야 하므로 순서를 뒤로 지정합니다.
      * {@code @Async}로 실행해 수 분이 걸리는 AI 호출이 기동 스레드를 붙잡지 않게 합니다.
      */
@@ -40,7 +41,7 @@ public class AiPortfolioScheduler {
     @Order(2)
     @EventListener(ApplicationReadyEvent.class)
     public void onApplicationReady() {
-        log.info("[AiPortfolioScheduler] 애플리케이션 초기화 완료. AI 매크로 유니버스 초기 생성 실행");
-        aiPortfolioService.generateMacroUniverses();
+        log.info("[AiPortfolioScheduler] 애플리케이션 초기화 완료. AI 매크로 유니버스 초기 생성 여부 확인");
+        aiPortfolioService.generateMacroUniversesIfStale();
     }
 }
