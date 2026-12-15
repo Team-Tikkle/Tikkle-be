@@ -17,10 +17,13 @@ import com.tikkle.support.DatabaseCleaner;
 import com.tikkle.support.TestcontainersConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
+import jakarta.persistence.EntityManagerFactory;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,6 +46,7 @@ import java.io.UncheckedIOException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
@@ -53,6 +57,7 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -122,6 +127,9 @@ class StartupJobsTest {
     DataSource dataSource;
 
     @Autowired
+    EntityManagerFactory entityManagerFactory;
+
+    @Autowired
     JdbcTemplate jdbcTemplate;
 
     @Autowired
@@ -188,6 +196,62 @@ class StartupJobsTest {
     }
 
     @Test
+    @DisplayName("빈 코인 표의 첫 동기화는 원화 마켓만 저장하고, 새 코인마다 조회 없이 INSERT 만 한다")
+    void firstSyncStoresOnlyKrwMarketsWithoutExtraSelects() {
+        // 2026-12-15 업비트 공개 마켓 목록의 구성: 원화 306, BTC 351, USDT 271
+        List<String> markets = new ArrayList<>();
+        markets.addAll(markets("KRW", 306));
+        markets.addAll(markets("BTC", 351));
+        markets.addAll(markets("USDT", 271));
+        UPBIT.enqueue(200, marketsJson(markets), Duration.ZERO);
+
+        Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        statistics.clear();
+        statistics.setStatisticsEnabled(true);
+        try {
+            coinSyncScheduler.syncCoinMetadata();
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
+        long statementCount = statistics.getPrepareStatementCount();
+
+        long rowCount = coinRepository.count();
+        List<Coin> activeCoins = coinRepository.findAllByIsActiveTrue();
+        assertSoftly(softly -> {
+            softly.assertThat(statementCount).as("첫 동기화에서 실행한 SQL 문 수 (전체 조회 1 + INSERT 306)").isEqualTo(1 + 306);
+            softly.assertThat(rowCount).as("저장된 코인 행 수").isEqualTo(306);
+            softly.assertThat(activeCoins).as("활성 코인").allMatch(coin -> coin.getMarket().startsWith("KRW-"));
+        });
+    }
+
+    @Test
+    @DisplayName("이미 있는 원화 외 코인은 지우지 않고 비활성화한다")
+    void deactivatesNonKrwCoinsWithoutDeleting() {
+        saveCoin("KRW-BTC");
+        saveCoin("BTC-ETH");
+        saveCoin("USDT-XRP");
+        UPBIT.enqueue(200, marketsJson(List.of("KRW-BTC", "KRW-ETH", "BTC-ETH", "USDT-XRP")), Duration.ZERO);
+
+        coinSyncScheduler.syncCoinMetadata();
+
+        assertThat(coinRepository.findAllByIsActiveTrue()).extracting(Coin::getMarket)
+                .containsExactlyInAnyOrder("KRW-BTC", "KRW-ETH");
+        assertThat(coinRepository.count()).as("지운 행 없이 남은 행 수").isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("업비트 목록에 원화 마켓이 하나도 없으면 아무것도 바꾸지 않는다")
+    void keepsCoinsWhenNoKrwMarketInList() {
+        saveCoin("KRW-BTC");
+        UPBIT.enqueue(200, marketsJson(List.of("BTC-ETH", "USDT-XRP")), Duration.ZERO);
+
+        assertThatCode(() -> coinSyncScheduler.syncCoinMetadata()).doesNotThrowAnyException();
+
+        assertThat(coinRepository.findAll()).extracting(Coin::getMarket).containsExactly("KRW-BTC");
+        assertThat(coinRepository.findAllByIsActiveTrue()).extracting(Coin::getMarket).containsExactly("KRW-BTC");
+    }
+
+    @Test
     @DisplayName("성향 조합 9개가 모두 12시간 안에 만들어졌으면 기동할 때 AI 후보를 다시 만들지 않는다")
     void skipsStartupGenerationWhenAllCombosAreFresh() {
         doNothing().when(aiPortfolioService).generateMacroUniverses();
@@ -243,6 +307,14 @@ class StartupJobsTest {
     private void setHistoryAge(String hashKey, Duration age) {
         jdbcTemplate.update("UPDATE ai_recommendation_history SET created_at = ? WHERE profile_hash_key = ?",
                 Timestamp.valueOf(LocalDateTime.now().minus(age)), hashKey);
+    }
+
+    private static List<String> markets(String quote, int count) {
+        List<String> markets = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            markets.add(quote + "-C" + i);
+        }
+        return markets;
     }
 
     private static String marketsJson(List<String> markets) {

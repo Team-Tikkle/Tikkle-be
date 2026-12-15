@@ -3,12 +3,16 @@ package com.tikkle.investment.entity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.springframework.data.domain.Persistable;
 
 import java.time.LocalDateTime;
 
@@ -16,7 +20,10 @@ import java.time.LocalDateTime;
 @Table(name = "COIN_METADATA")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-public class Coin {
+public class Coin implements Persistable<String> {
+    // 매수는 원화 입금 뒤 원화 마켓에서만 한다
+    public static final String KRW_MARKET_PREFIX = "KRW-";
+
     @Id
     @Column(name = "market", length = 20, nullable = false)
     private String market;
@@ -34,6 +41,12 @@ public class Coin {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
+
+    // 키(market)를 직접 넣는 엔티티라 save()가 기존 행인지 SELECT로 먼저 확인한다(merge).
+    // 새로 만든 객체임을 알려 바로 INSERT 하게 하고, DB에서 읽었거나 저장한 뒤에는 기존 행으로 표시한다
+    @Transient
+    @Getter(AccessLevel.NONE)
+    private boolean newEntity = true;
 
     @Builder
     public Coin(String market, String koreanName, String englishName) {
@@ -55,5 +68,25 @@ public class Coin {
 
     public void activate() {
         this.isActive = true;
+    }
+
+    public boolean isKrwMarket() {
+        return market.startsWith(KRW_MARKET_PREFIX);
+    }
+
+    @Override
+    public String getId() {
+        return market;
+    }
+
+    @Override
+    public boolean isNew() {
+        return newEntity;
+    }
+
+    @PostLoad
+    @PostPersist
+    void markNotNew() {
+        this.newEntity = false;
     }
 }

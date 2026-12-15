@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,9 +26,9 @@ public class CoinMetadataPersister {
 
     /**
      * 신규 코인을 추가하고, 이름이 바뀐 코인을 갱신하고, 재상장 코인을 활성화합니다.
-     * 업비트 목록에서 사라진 코인(상장폐지)은 비활성화하여 시세 조회 대상에서 제외합니다.
+     * 업비트 목록에서 사라진 원화 코인(상장폐지)과 원화 외 코인은 비활성화하여 시세 조회 대상에서 제외합니다.
      *
-     * @param markets 업비트에서 조회한 마켓 목록 (비어 있지 않아야 한다)
+     * @param markets 업비트에서 조회한 원화 마켓 목록 (비어 있지 않아야 한다)
      */
     @Transactional
     public void apply(List<UpbitMarketResponse> markets) {
@@ -62,23 +63,31 @@ public class CoinMetadataPersister {
             }
         }
 
-        // 업비트 응답에 없는 코인은 상장폐지로 간주하고 비활성화 (원장 FK 보존을 위해 삭제하지 않음)
+        // 업비트 응답에 없는 원화 코인은 상장폐지로, 원화 외 코인은 매수 대상이 아니므로 비활성화한다
+        // (과거 결제 원장이 FK로 참조할 수 있어 삭제하지 않음)
         Set<String> liveMarkets = markets.stream()
                 .map(UpbitMarketResponse::market)
                 .collect(Collectors.toSet());
 
-        List<String> delistedMarkets = existingCoins.values().stream()
-                .filter(Coin::isActive)
-                .filter(coin -> !liveMarkets.contains(coin.getMarket()))
-                .peek(Coin::deactivate)
-                .map(Coin::getMarket)
-                .toList();
+        List<String> delistedMarkets = new ArrayList<>();
+        int nonKrwDeactivateCount = 0;
+        for (Coin coin : existingCoins.values()) {
+            if (!coin.isActive() || liveMarkets.contains(coin.getMarket())) {
+                continue;
+            }
+            coin.deactivate();
+            if (coin.isKrwMarket()) {
+                delistedMarkets.add(coin.getMarket());
+            } else {
+                nonKrwDeactivateCount++;
+            }
+        }
 
         if (!delistedMarkets.isEmpty()) {
             log.warn("[CoinMetadataPersister] 상장폐지 코인 비활성화 처리 - markets: {}", delistedMarkets);
         }
 
-        log.info("[CoinMetadataPersister] 업비트 마켓 리스트 동기화 완료 - 신규: {}, 업데이트: {}, 재상장: {}, 상장폐지: {}",
-                insertCount, updateCount, reactivateCount, delistedMarkets.size());
+        log.info("[CoinMetadataPersister] 업비트 마켓 리스트 동기화 완료 - 신규: {}, 업데이트: {}, 재상장: {}, 상장폐지: {}, 원화 외 비활성화: {}",
+                insertCount, updateCount, reactivateCount, delistedMarkets.size(), nonKrwDeactivateCount);
     }
 }
