@@ -38,8 +38,6 @@ public class SecurityConfig {
             "/api/auth/password/reset-sms/send",
             "/api/auth/password/reset-sms/verify",
             "/api/auth/password/reset",
-            "/swagger-ui/**",
-            "/v3/api-docs/**",
             // 헬스체크. 운영에서는 관리 포트(서버 안에서만 열림)에만 있어 밖에서는 보이지 않는다
             "/actuator/health",
             "/actuator/health/**"
@@ -65,8 +63,10 @@ public class SecurityConfig {
                     auth.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll();
                     auth.requestMatchers(PERMIT_ALL_URLS).permitAll();
                     auth.requestMatchers(HttpMethod.POST, "/api/payments").permitAll();
+                    // 테스트 토큰과 API 문서는 로컬에서만 연다. 운영은 문서 자체를 꺼 두어 허용 목록에도 두지 않는다
                     if (isLocal) {
                         auth.requestMatchers("/api/auth/test-token", "/api/auth/test-signup", "/api/test/**").permitAll();
+                        auth.requestMatchers("/swagger-ui/**", "/v3/api-docs/**").permitAll();
                     }
                     auth.anyRequest().authenticated();
                 })

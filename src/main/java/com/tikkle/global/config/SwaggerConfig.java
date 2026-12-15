@@ -34,6 +34,6 @@ public class SwaggerConfig {
                 .version("v1.0.0")
                 .contact(new Contact()
                         .name("Tikkle Team")
-                        .email("a57933110@gmail.com"));
+                        .email("support@tikkle.xyz"));
     }
 }
