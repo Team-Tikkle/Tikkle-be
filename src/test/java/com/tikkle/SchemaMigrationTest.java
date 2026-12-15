@@ -1,6 +1,7 @@
 package com.tikkle;
 
 import com.tikkle.support.IntegrationTest;
+import com.tikkle.user.entity.User;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.metamodel.mapping.BasicValuedModelPart;
@@ -50,6 +51,18 @@ class SchemaMigrationTest extends IntegrationTest {
     @DisplayName("Hibernate는 스키마를 바꾸지 않고 엔티티와 대조만 한다")
     void hibernateOnlyValidatesSchema() {
         assertThat(environment.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
+    }
+
+    @Test
+    @DisplayName("투자 활성 여부를 빼고 연동 계정 행을 넣으면 DB 기본값으로 투자가 켜진다")
+    void linkedAccountInvestmentIsEnabledByDatabaseDefault() {
+        User user = testData.createUser();
+
+        jdbcTemplate.update("INSERT INTO linked_accounts (user_id) VALUES (?)", user.getId());
+
+        Boolean enabled = jdbcTemplate.queryForObject(
+                "SELECT is_investment_enabled FROM linked_accounts WHERE user_id = ?", Boolean.class, user.getId());
+        assertThat(enabled).isTrue();
     }
 
     @Test
