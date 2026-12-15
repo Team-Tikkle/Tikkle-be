@@ -6,8 +6,20 @@ name: Tikkle Backend CI/CD Pipeline
 on:
   push:
     branches: [ "main" ]
+    # 운영 이미지(jar·compose·배포 스크립트)와 배포 과정에 들어가지 않는 파일만 바뀐 머지는 다시 배포하지 않는다.
+    # 목록에 없는 파일이 바뀌면 배포한다. 새 파일을 이미지에 넣으면 여기에 넣지 않았는지 확인한다
     paths-ignore:
-      - "infra/terraform/**" # 인프라 코드만 바뀐 머지는 앱을 다시 배포하지 않는다
+      - "infra/terraform/**" # 인프라 코드
+      - "infra/nginx/**" # 서버 nginx 설정. 배포는 nginx 를 건드리지 않는다(첫 부팅 때 복사, 바꿀 때는 서버에서)
+      - "**/*.md" # 문서
+      - "docs/**" # 문서와 화면 캡처
+      - ".gitignore"
+      - "docker-compose.local.yml" # 로컬 개발용
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/dependabot.yml"
+      - ".github/workflows/ci.yml" # PR 테스트
+      - ".github/workflows/cert-check.yml" # 인증서 만료 확인
+      - ".github/workflows/rollback.yml" # 되돌리기(손으로 실행)
 
 # 배포와 되돌리기가 겹치지 않게 한 번에 하나만 돈다. 진행 중인 배포는 취소하지 않는다
 concurrency:
