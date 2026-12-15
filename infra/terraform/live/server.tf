@@ -18,7 +18,7 @@ resource "aws_instance" "api" {
   vpc_security_group_ids = [aws_security_group.api.id]
   iam_instance_profile   = aws_iam_instance_profile.api_server.name
 
-  # 콘솔·CLI에서 실수로 종료하지 못하게 한다. 서버를 교체할 때는 먼저 이 값을 false로 apply 한다(infra/RUNBOOK.md).
+  # 콘솔·CLI·Terraform 모두 이 서버를 종료하지 못하게 한다. 교체할 때는 먼저 종료 방지를 끈다(infra/RUNBOOK.md 5절).
   # 서버에는 다시 만들 수 없는 상태가 없다(코드·SSM·ECR 이미지로 다시 만든다). 그래서 AMI 백업은 두지 않는다.
   disable_api_termination = true
 
