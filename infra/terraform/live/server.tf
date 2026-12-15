@@ -18,6 +18,10 @@ resource "aws_instance" "api" {
   vpc_security_group_ids = [aws_security_group.api.id]
   iam_instance_profile   = aws_iam_instance_profile.api_server.name
 
+  # 콘솔·CLI에서 실수로 종료하지 못하게 한다. 서버를 교체할 때는 먼저 이 값을 false로 apply 한다(infra/RUNBOOK.md).
+  # 서버에는 다시 만들 수 없는 상태가 없다(코드·SSM·ECR 이미지로 다시 만든다). 그래서 AMI 백업은 두지 않는다.
+  disable_api_termination = true
+
   # 첫 부팅 때 한 번 도는 준비 스크립트. 비밀값은 넣지 않는다(콘솔·메타데이터에서 보인다).
   # Windows에서 체크아웃하면 줄바꿈이 CRLF가 될 수 있다. bash는 \r 때문에 깨지므로 모두 지운다.
   user_data = replace(templatefile("${path.module}/server_user_data.sh.tftpl", {
