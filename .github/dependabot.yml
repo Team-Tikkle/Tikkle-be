@@ -1,0 +1,18 @@
+# Dependabot 버전 업데이트: GitHub Actions 만 한 달에 한 번, 한 PR 로 묶어 올린다.
+# 워크플로의 액션은 커밋 SHA 로 고정해 두었다(태그는 옮겨질 수 있다). 이 PR 이 새 SHA 와 버전 주석을 넣어 준다.
+# Gradle 라이브러리는 버전 PR 을 받지 않는다. 알려진 취약점이 있을 때만 저장소 설정(Dependabot 보안 업데이트)이 PR 을 올린다.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      timezone: "Asia/Seoul"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    labels:
+      - "🛠️Build"
+    commit-message:
+      prefix: "build"
