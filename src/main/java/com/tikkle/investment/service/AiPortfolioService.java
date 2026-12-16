@@ -66,6 +66,8 @@ public class AiPortfolioService {
     private static final int MIN_CANDIDATE_COUNT = 10;
     // 스케줄러가 12시간 주기이므로, 24시간을 넘겼다면 최소 2회 연속 실패한 것이다
     private static final long FALLBACK_STALE_HOURS = 24L;
+    // 정기 생성 주기와 같다. 모든 조합이 이 시간 안에 만들어졌으면 기동 시 다시 만들지 않는다
+    private static final long STARTUP_REGENERATION_HOURS = 12L;
 
     private final ChatClient chatClient;
     private final AlternativeClient alternativeClient;
@@ -106,6 +108,40 @@ public class AiPortfolioService {
         this.forexFactoryClient = forexFactoryClient;
         this.coinRepository = coinRepository;
         this.upbitTickerClient = upbitTickerClient;
+    }
+
+    /**
+     * 서버 기동 시 AI 매크로 유니버스를 생성할지 판단해 필요할 때만 생성합니다.
+     * 성향 조합 9개 모두 최근 12시간(정기 생성 주기) 안에 만든 후보가 있으면 건너뜁니다.
+     * 결제 시 Redis에 후보가 없으면 DB의 최신 이력을 다시 적재하므로, 재배포마다 외부 AI를 다시 호출할 필요가 없습니다.
+     * 한 조합이라도 이력이 없거나 오래됐으면(첫 기동, 직전 생성 실패, 정기 생성 시각에 서버가 꺼져 있던 경우) 전체를 생성합니다.
+     */
+    public void generateMacroUniversesIfStale() {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime threshold = now.minusHours(STARTUP_REGENERATION_HOURS);
+        LocalDateTime oldestCreatedAt = now;
+
+        for (RiskTolerance risk : RiskTolerance.values()) {
+            for (TrendSensitivity trend : TrendSensitivity.values()) {
+                String hashKey = risk.name() + ":" + trend.name();
+                LocalDateTime createdAt = historyRepository.findTopByProfileHashKeyOrderByIdDesc(hashKey)
+                        .map(AiRecommendationHistory::getCreatedAt)
+                        .orElse(null);
+
+                if (createdAt == null || createdAt.isBefore(threshold)) {
+                    log.info("[AiPortfolioService] 기동 시 AI 매크로 유니버스 생성 - 최근 {}시간 안에 만든 후보가 없는 조합: {}",
+                            STARTUP_REGENERATION_HOURS, hashKey);
+                    generateMacroUniverses();
+                    return;
+                }
+                if (createdAt.isBefore(oldestCreatedAt)) {
+                    oldestCreatedAt = createdAt;
+                }
+            }
+        }
+
+        log.info("[AiPortfolioService] 최근 {}시간 안에 만든 후보가 있어 기동 시 AI 매크로 유니버스 생성을 건너뜁니다 - 가장 오래된 조합 경과(분): {}",
+                STARTUP_REGENERATION_HOURS, Duration.between(oldestCreatedAt, now).toMinutes());
     }
 
     public void generateMacroUniverses() {

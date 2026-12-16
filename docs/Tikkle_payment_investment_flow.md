@@ -176,7 +176,7 @@ sequenceDiagram
 **Stage 2 — 실시간 스코어링 (결제 시점, `PortfolioScoringEngine`)**
 
 1. 유저 성향 해시로 Redis에서 후보군 조회 (미스 시 DB 최신 이력 폴백 + Redis 재적재)
-2. `COIN_METADATA`에 존재하는 유효 마켓만 필터링 (메타데이터는 `CoinSyncScheduler`가 매일 04:00 KST 동기화)
+2. `COIN_METADATA`에 존재하는 유효 마켓만 필터링 (메타데이터는 `CoinSyncScheduler`가 매일 04:00 KST와 서버 기동 시 동기화하며, 원화(`KRW-`) 마켓만 활성으로 둔다)
 3. 업비트 실시간 시세 일괄 조회 + 유저의 **최근 매수 이력 10건** 조회
 4. AHP 가중치(합계 1.0, 성향에 따라 동적 배분) 기반 점수 산출:
    - **AI 순위 점수** (Stage 1 순서), **테마 적합도** (관심 테마 일치 여부 0/100), **트렌드 점수** (등락률 시그모이드), **리스크 점수** (위험 감수 성향별 등락률 해석), **분산 성향** (최근 매수 이력과의 중복 회피)
@@ -432,7 +432,7 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | `UpbitTradePollingScheduler` | 10초 | `PENDING_TRADE` 체결 추적 (10분 미체결 시 주문 취소, 20분까지 확인 재시도) |
 | `PendingOrderExpirationScheduler` | 매시 정각 | 24시간 경과한 `PENDING_PURCHASE` → `NOT_INVESTED` |
 | `AiPortfolioScheduler` | 02:00 / 14:00 KST | 성향 조합별 AI 추천 유니버스 생성 (DeepSeek) |
-| `CoinSyncScheduler` | 04:00 KST | 업비트 코인 메타데이터 동기화 |
+| `CoinSyncScheduler` | 04:00 KST + 서버 기동 시 | 업비트 원화 마켓 메타데이터 동기화 (원화 외 마켓은 비활성). 실패해도 예외를 던지지 않아 기동을 막지 않고, 기존 메타데이터로 계속 운영한다 |
 
 > 분산 락이 없으므로 **단일 인스턴스 구동을 가정**한다. 다중 인스턴스 배포 시 스케줄러 중복 실행 문제가 발생한다.
 
@@ -440,7 +440,7 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 
 | 작업 | 처리 |
 | --- | --- |
-| `AiPortfolioScheduler` (정기 실행 + 기동 시 실행) | `@Async` — 9개 조합 × 최대 3회 재시도로 수십 분이 걸릴 수 있다 |
+| `AiPortfolioScheduler` (정기 실행 + 기동 시 실행) | `@Async` — 9개 조합 × 최대 3회 재시도로 수십 분이 걸릴 수 있다. 기동 시 실행은 9개 조합 모두 최근 12시간 안에 만든 이력이 있으면 건너뛴다 |
 | `MarketTopicScheduler` (기동 시 실행) | `@Async` — 외부 RSS 호출이 기동을 막지 않도록 |
 | 입금·체결 폴링 | 스케줄러 스레드에서 직접 실행 (짧고 주기가 촘촘함) |
 
