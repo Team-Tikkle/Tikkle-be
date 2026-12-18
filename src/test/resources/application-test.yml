@@ -38,6 +38,9 @@ tikkle:
   fcm:
     enabled: false
     credentials-base64: ""
+  sms:
+    # 상한을 넘는 경우를 몇 번의 요청으로 확인하려고 작게 둔다
+    global-hourly-limit: 3
 
 app:
   cors:

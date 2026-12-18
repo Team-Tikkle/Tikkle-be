@@ -103,7 +103,7 @@ Actions의 배포 run에서 어느 단계가 실패했는지 본다.
 | --- | --- | --- |
 | `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `COOLSMS_API_KEY`, `COOLSMS_API_SECRET`, `COOLSMS_SENDER_NUMBER`, `FCM_CREDENTIALS_BASE64` | 사람(`put-app-secrets.ps1`) | 새 CoolSMS 키는 허용 IP 등록부터(8절) |
 | `PAYMENT_SECRET_KEY` | 사람(`put-app-secrets.ps1`) | 결제 수신 서명을 확인하는 키다. 앱 담당과 시점을 맞춰서만 바꾼다 — 따로 바꾸면 결제 수신이 모두 서명 오류로 거절된다 |
-| `JWT_SECRET` | Terraform(난수) | 바꾸면 모든 사용자가 로그아웃된다 |
+| `JWT_SECRET` | Terraform(난수) | 바꾸면 모든 사용자가 로그아웃된다(다시 로그인하면 된다). 바꾸는 법: `ssm_app.tf`의 `jwt_secret_version`을 1 올려 `apply` → 아래 "같은 이미지로 다시 배포". 키가 새었을 때 쓴다 |
 | `TIKKLE_ENCRYPT_SECRET_KEY` | Terraform(난수) | **바꾸지 않는다.** DB에 저장된 사용자 업비트 키를 이 키로 암호화했다 — 바꾸면 저장된 키를 모두 읽을 수 없다 |
 | `DB_URL`, `DB_USERNAME` | Terraform(RDS에서) | RDS를 바꿀 때만 바뀐다 |
 | `DB_PASSWORD` | Terraform(난수) | `database.tf`의 `db_password_version`을 올려 `apply` 하면 RDS와 SSM이 함께 바뀐다. 그 사이 앱은 옛 비밀번호로 새 연결을 못 맺으니 `apply` 바로 뒤에 다시 배포한다 |
@@ -239,7 +239,7 @@ sudo certbot --nginx -d api.tikkle.xyz --non-interactive --agree-tos -m support@
 | --- | --- | --- |
 | `tikkle-api-healthz` | 밖에서 `/healthz` | 1절 |
 | `tikkle-deposit-poller-heartbeat` · `tikkle-trade-poller-heartbeat` | 앱이 살아 있는지(1절) | 앱이 죽었으면 1절. 앱은 살았는데 폴러만 멈췄으면 로그에서 `[PollerHeartbeat]`와 스케줄러 오류를 보고 앱을 다시 띄운다. 다시 뜬 뒤 입금·체결 대기 건이 이어서 처리되는지 본다 |
-| `tikkle-app-errors` | `/tikkle/app` 로그의 ERROR 줄 | 직전 배포 뒤 시작됐으면 되돌리기(2절). 업비트·AI·외부 API 오류가 몰렸으면 그쪽 상태를 본다 |
+| `tikkle-app-errors` | `/tikkle/app` 로그의 ERROR 줄 | 직전 배포 뒤 시작됐으면 되돌리기(2절). 업비트·AI·외부 API 오류가 몰렸으면 그쪽 상태를 본다. `인증번호 시간당 전체 발송 상한 초과`이면 그 시간의 인증번호 요청이 상한(기본 100회)을 넘은 것이다 — 그 시간이 끝날 때까지 새 인증번호 요청은 429로 거절된다. 로그의 `[SmsService]`·nginx 접근 로그로 요청이 어디서 몰렸는지 본다. 정상 사용이 늘어서라면 `application-prod.yml`에 `tikkle.sms.global-hourly-limit`을 더 크게 두고 배포한다 |
 | `tikkle-sms-send-failed` | 로그의 `[SmsService]` 오류 | CoolSMS 콘솔에서 잔액·발신번호·허용 IP(8절) |
 | `tikkle-ec2-status-check` | EC2 콘솔의 상태 검사 | 시스템 검사 실패는 AWS가 같은 IP로 자동 복구한다 — 끝나면 0절 확인. 인스턴스 검사 실패는 콘솔에서 재부팅, 계속되면 5절 |
 | `tikkle-ec2-cpu-high` | `sudo docker stats`, 앱 로그 | 정해진 작업 시각(AI 후보 생성 02:00·14:00, 코인 동기화 04:00, 마켓 토픽 07:00·18:00 KST) 근처인지 본다. 계속 높으면 원인 요청을 찾고, 부하 때문이면 인스턴스 크기를 올린다(README 5절) |

@@ -7,17 +7,24 @@ import net.nurigo.sdk.message.service.DefaultMessageService;
 import com.tikkle.auth.exception.SmsSendFailedException;
 import com.tikkle.auth.exception.SmsSendCooldownException;
 import com.tikkle.auth.exception.SmsDailyLimitExceededException;
+import com.tikkle.auth.exception.SmsGlobalLimitExceededException;
 import com.tikkle.auth.exception.InvalidVerificationCodeException;
 import com.tikkle.auth.exception.VerificationAttemptExceededException;
 import com.tikkle.auth.exception.InvalidVerificationTokenException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import jakarta.annotation.PostConstruct;
 
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -36,6 +43,7 @@ public class SmsService {
     private static final String SMS_ATTEMPT_KEY_PREFIX = "SMS_ATTEMPT:";
     private static final String SMS_COOLDOWN_KEY_PREFIX = "SMS_COOLDOWN:";
     private static final String SMS_DAILY_KEY_PREFIX = "SMS_DAILY:";
+    private static final String SMS_GLOBAL_KEY_PREFIX = "SMS_GLOBAL:";
     private static final String SIGNUP_TOKEN_KEY_PREFIX = "SIGNUP_TOKEN:";
     private static final String PASSWORD_RESET_TOKEN_KEY_PREFIX = "PASSWORD_RESET_TOKEN:";
 
@@ -44,6 +52,19 @@ public class SmsService {
     private static final int SEND_COOLDOWN_SECONDS = 60;
     private static final int DAILY_SEND_LIMIT = 5;
     private static final int MAX_VERIFY_ATTEMPTS = 5;
+    private static final long DAILY_WINDOW_SECONDS = TimeUnit.HOURS.toSeconds(24);
+    private static final long CODE_TTL_SECONDS = TimeUnit.MINUTES.toSeconds(CODE_TTL_MINUTES);
+    // 시간마다 새 키를 쓰고, 지난 시간의 키는 두 시간 뒤 저절로 사라진다
+    private static final long GLOBAL_WINDOW_TTL_SECONDS = TimeUnit.HOURS.toSeconds(2);
+    private static final DateTimeFormatter HOUR_KEY_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHH");
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+
+    // 값을 올리고, 만료 시간이 없을 때만 만료 시간을 붙인다. 한 스크립트로 실행해 두 명령 사이에 멈춰도 만료 없는 키가 남지 않는다
+    private static final RedisScript<Long> INCREMENT_WITH_EXPIRY_SCRIPT = new DefaultRedisScript<>(
+            "local count = redis.call('INCR', KEYS[1]) "
+                    + "if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+                    + "return count",
+            Long.class);
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -57,6 +78,9 @@ public class SmsService {
 
     @Value("${coolsms.sender-number}")
     private String senderNumber;
+
+    @Value("${tikkle.sms.global-hourly-limit:100}")
+    private long globalHourlyLimit;
 
     private final StringRedisTemplate redisTemplate;
 
@@ -89,7 +113,7 @@ public class SmsService {
     }
 
     /**
-     * 발송 쿼터(재발송 쿨다운 60초 + 24시간 내 5회 한도)를 검사하고 소모합니다.
+     * 발송 쿼터(재발송 쿨다운 60초 + 24시간 내 5회 한도 + 서버 전체 시간당 상한)를 검사하고 소모합니다.
      * 실제 발송 여부와 무관하게 호출되어야 가입 여부에 따라 응답이 달라지는 사용자 열거를 막을 수 있습니다.
      *
      * @param phoneNumber 대상 휴대폰 번호
@@ -104,18 +128,36 @@ public class SmsService {
             throw new SmsSendCooldownException();
         }
 
-        String dailyKey = getDailyKey(phoneNumber, purpose);
-        Long dailyCount = redisTemplate.opsForValue().increment(dailyKey);
-
-        // 첫 발송 시에만 TTL을 부여해 24시간 롤링 윈도우로 동작시킨다
-        if (dailyCount != null && dailyCount == 1L) {
-            redisTemplate.expire(dailyKey, 24, TimeUnit.HOURS);
-        }
+        // 첫 발송 때 붙인 24시간 만료를 그대로 두므로, 첫 발송부터 24시간 동안 횟수를 센다
+        Long dailyCount = incrementWithExpiry(getDailyKey(phoneNumber, purpose), DAILY_WINDOW_SECONDS);
 
         if (dailyCount != null && dailyCount > DAILY_SEND_LIMIT) {
             log.warn("[SmsService] 일일 인증번호 발송 한도 초과 - phoneNumber: {}, purpose: {}, count: {}", phoneNumber, purpose, dailyCount);
             throw new SmsDailyLimitExceededException();
         }
+
+        consumeGlobalHourlyQuota();
+    }
+
+    /**
+     * 서버 전체의 시간당 발송 횟수를 세고, 상한을 넘으면 거절합니다.
+     * 번호별 제한을 통과한 요청만 세므로 한 번호로 반복 요청해 전체 횟수를 써 버릴 수 없습니다.
+     * 상한을 처음 넘은 요청에서만 오류 로그를 남겨 운영 알람이 한 시간에 한 번 울리게 합니다.
+     */
+    private void consumeGlobalHourlyQuota() {
+        String globalKey = SMS_GLOBAL_KEY_PREFIX + LocalDateTime.now(KST).format(HOUR_KEY_FORMATTER);
+        Long globalCount = incrementWithExpiry(globalKey, GLOBAL_WINDOW_TTL_SECONDS);
+
+        if (globalCount == null || globalCount <= globalHourlyLimit) {
+            return;
+        }
+
+        if (globalCount == globalHourlyLimit + 1) {
+            log.error("[SmsService] 인증번호 시간당 전체 발송 상한 초과 - limit: {}, key: {}", globalHourlyLimit, globalKey);
+        } else {
+            log.warn("[SmsService] 인증번호 시간당 전체 발송 상한으로 거절 - count: {}, limit: {}", globalCount, globalHourlyLimit);
+        }
+        throw new SmsGlobalLimitExceededException();
     }
 
     /**
@@ -210,12 +252,8 @@ public class SmsService {
      */
     private void handleFailedAttempt(String phoneNumber, SmsPurpose purpose, String codeKey) {
         String attemptKey = getAttemptKey(phoneNumber, purpose);
-        Long attempts = redisTemplate.opsForValue().increment(attemptKey);
-
-        if (attempts != null && attempts == 1L) {
-            // 인증번호와 동일한 수명을 부여해 카운터가 영구히 남지 않게 한다
-            redisTemplate.expire(attemptKey, CODE_TTL_MINUTES, TimeUnit.MINUTES);
-        }
+        // 인증번호와 같은 수명을 붙여 카운터가 영구히 남지 않게 한다
+        Long attempts = incrementWithExpiry(attemptKey, CODE_TTL_SECONDS);
 
         if (attempts != null && attempts >= MAX_VERIFY_ATTEMPTS) {
             redisTemplate.delete(codeKey);
@@ -264,6 +302,17 @@ public class SmsService {
             throw new InvalidVerificationTokenException();
         }
         log.info("[SmsService] 임시 토큰 검증 성공 - phoneNumber: {}, purpose: {}", phoneNumber, purpose);
+    }
+
+    /**
+     * 카운터를 1 올리고, 만료 시간이 없으면 붙입니다. 이미 만료 시간이 있으면 늘리지 않습니다.
+     *
+     * @param key        카운터 키
+     * @param ttlSeconds 만료 시간이 없을 때 붙일 만료 시간(초)
+     * @return 올린 뒤의 값
+     */
+    private Long incrementWithExpiry(String key, long ttlSeconds) {
+        return redisTemplate.execute(INCREMENT_WITH_EXPIRY_SCRIPT, List.of(key), String.valueOf(ttlSeconds));
     }
 
     private String generateRandomCode() {
