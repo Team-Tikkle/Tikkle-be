@@ -11,6 +11,8 @@ import com.tikkle.support.IntegrationTest;
 import com.tikkle.support.UpbitMockServer;
 import com.tikkle.user.entity.User;
 import com.tikkle.user.entity.enums.TwoFactorProvider;
+import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
 import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,10 +22,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -85,6 +93,9 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
 
     @Autowired
     private SseConnectionManager sseConnectionManager;
+
+    @Autowired
+    private DataSource dataSource;
 
     private User user;
     private Coin coin;
@@ -282,6 +293,46 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
         assertThat(saved.getReason()).startsWith("매수 처리 중 예기치 못한 오류").hasSize(255);
+    }
+
+    @Test
+    @DisplayName("입금 거절을 실패로 기록하는 동안 DB 연결을 하나만 쓴다")
+    void recordsDepositFailureWithOneConnection() throws Exception {
+        PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
+        HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+        int maxActive;
+
+        // 테스트가 다른 연결로 행을 잠가 실패 기록의 UPDATE 를 1초 붙잡아 두고, 그동안 사용 중 연결 수를 잰다
+        try (Connection blocker = dataSource.getConnection()) {
+            blocker.setAutoCommit(false);
+            try (PreparedStatement statement = blocker.prepareStatement("SELECT id FROM payment_events WHERE id = ? FOR UPDATE")) {
+                statement.setLong(1, event.getId());
+                statement.executeQuery().close();
+            }
+            CompletableFuture<Void> failure = CompletableFuture.runAsync(() -> depositPollingProcessor.handleDepositFailed(event.getId()));
+            maxActive = maxActiveConnections(pool, Duration.ofSeconds(1));
+            blocker.commit();
+            blocker.setAutoCommit(true);
+            failure.get(10, TimeUnit.SECONDS);
+        }
+
+        PaymentEvent saved = reload(event);
+        int usedByFailure = maxActive - 1;
+        assertSoftly(softly -> {
+            softly.assertThat(usedByFailure).as("실패 기록이 쓴 DB 연결 수(테스트가 잠금에 쓴 연결 제외)").isEqualTo(1);
+            softly.assertThat(saved.getStatus()).as("최종 상태").isEqualTo(PaymentStatus.FAILED);
+            softly.assertThat(saved.getReason()).as("실패 사유").contains("입금 거절 또는 취소");
+        });
+    }
+
+    private static int maxActiveConnections(HikariPoolMXBean pool, Duration window) throws InterruptedException {
+        int maxActive = 0;
+        long until = System.nanoTime() + window.toNanos();
+        while (System.nanoTime() < until) {
+            maxActive = Math.max(maxActive, pool.getActiveConnections());
+            Thread.sleep(20);
+        }
+        return maxActive;
     }
 
     private PaymentEvent pendingDeposit(Duration elapsed) {

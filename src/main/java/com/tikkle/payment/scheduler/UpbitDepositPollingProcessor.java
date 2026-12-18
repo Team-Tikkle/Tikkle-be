@@ -4,7 +4,6 @@ import com.tikkle.notification.entity.enums.NotificationType;
 import com.tikkle.notification.service.PushNotificationService;
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.repository.PaymentEventRepository;
-import com.tikkle.payment.service.OrderApprovalService;
 import com.tikkle.payment.sse.SseConnectionManager;
 import com.tikkle.upbit.client.UpbitDepositClient;
 import com.tikkle.upbit.dto.response.UpbitDepositResponse;
@@ -46,7 +45,6 @@ public class UpbitDepositPollingProcessor {
     private final LinkedAccountRepository linkedAccountRepository;
     private final UpbitDepositClient upbitDepositClient;
     private final UpbitTradeService upbitTradeService;
-    private final OrderApprovalService orderApprovalService;
     private final SseConnectionManager sseConnectionManager;
     private final PushNotificationService pushNotificationService;
 
@@ -210,7 +208,7 @@ public class UpbitDepositPollingProcessor {
     @Transactional
     public void handleDepositFailed(Long eventId) {
         // SSE로 실제 전달됐으면(사용자가 화면 대기 중) FCM은 억제한다.
-        orderApprovalService.markAsFailed(eventId, "업비트 입금 거절 또는 취소(deposit state=REJECTED|CANCELED)");
+        recordFailure(eventId, "업비트 입금 거절 또는 취소(deposit state=REJECTED|CANCELED)");
         Map<String, Object> failData = Map.of(
                 "status", "DEPOSIT_FAILED",
                 "message", "업비트 원화 입금이 거절 또는 취소됨. 출금된 원화 없음"
@@ -226,7 +224,7 @@ public class UpbitDepositPollingProcessor {
 
     @Transactional
     public void handleTradeFailed(Long eventId) {
-        orderApprovalService.markAsFailed(eventId, "업비트 매수 주문 접수 실패. 입금된 원화는 업비트 계좌에 잔류");
+        recordFailure(eventId, "업비트 매수 주문 접수 실패. 입금된 원화는 업비트 계좌에 잔류");
         Map<String, Object> errorData = Map.of(
                 "status", "TRADE_FAILED",
                 "message", "업비트 매수 주문 접수 실패. 입금된 원화는 업비트 계좌에 잔류"
@@ -242,7 +240,7 @@ public class UpbitDepositPollingProcessor {
 
     @Transactional
     public void handleGeneralError(Long eventId, String errorMessage) {
-        orderApprovalService.markAsFailed(eventId, "매수 처리 중 예기치 못한 오류: " + errorMessage);
+        recordFailure(eventId, "매수 처리 중 예기치 못한 오류: " + errorMessage);
         Map<String, Object> errorData = Map.of(
                 "status", "FAILED",
                 "message", "매수 처리 중 예기치 못한 서버 오류"
@@ -264,7 +262,7 @@ public class UpbitDepositPollingProcessor {
     @Transactional
     public void handleUnconfirmed(Long eventId) {
         log.error("[UpbitDepositPollingProcessor] 재시도 기한 초과, 입금 상태 확인 불가로 종결 - eventId: {}", eventId);
-        orderApprovalService.markAsFailed(eventId, "입금 상태를 확인하지 못해 종결. 2차 인증을 마쳤다면 원화가 업비트에 입금됐을 수 있음");
+        recordFailure(eventId, "입금 상태를 확인하지 못해 종결. 2차 인증을 마쳤다면 원화가 업비트에 입금됐을 수 있음");
         Map<String, Object> errorData = Map.of(
                 "status", "FAILED",
                 "message", "입금 상태를 확인하지 못해 종결. 업비트에서 입금 내역 확인 필요"
@@ -279,7 +277,7 @@ public class UpbitDepositPollingProcessor {
 
     @Transactional
     public void handleInvalidKeyError(Long eventId) {
-        orderApprovalService.markAsFailed(eventId, "업비트 API 키 만료 또는 권한 부족(401/403)");
+        recordFailure(eventId, "업비트 API 키 만료 또는 권한 부족(401/403)");
         Map<String, Object> errorData = Map.of(
                 "status", "UPBIT_INVALID_KEY",
                 "message", "업비트 API 키 만료 또는 권한 부족(401/403). 재연동 필요"
@@ -291,6 +289,11 @@ public class UpbitDepositPollingProcessor {
             notifyByFcm(eventId, NotificationType.UPBIT_INVALID_KEY,
                     "투자를 계속하려면 업비트 API 키를 다시 연동해 주세요.");
         }
+    }
+
+    // 실패 기록은 호출한 처리 메서드의 트랜잭션 안에서 한다. 새 트랜잭션을 열면 DB 연결을 하나 더 쓴다
+    private void recordFailure(Long eventId, String reason) {
+        paymentEventRepository.findById(eventId).ifPresent(event -> event.failInvestment(reason));
     }
 
     /**

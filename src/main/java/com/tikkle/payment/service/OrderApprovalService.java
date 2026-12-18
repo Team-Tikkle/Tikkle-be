@@ -19,7 +19,6 @@ import com.tikkle.global.exception.CustomException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -200,18 +199,6 @@ public class OrderApprovalService {
 
         sseConnectionManager.send(event.getId(), "SUCCESS", successData);
         sseConnectionManager.complete(event.getId());
-    }
-
-    /**
-     * 매수 주문 실패 시 이벤트 상태를 실패(FAILED)로 마킹합니다.
-     * 본 트랜잭션은 독립된 트랜잭션으로 실행되어 롤백과 무관하게 실패 기록을 남깁니다.
-     *
-     * @param eventId 실패 처리할 결제 이벤트 ID
-     * @param reason 실패 사유 (백엔드 확인용)
-     */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void markAsFailed(Long eventId, String reason) {
-        paymentEventRepository.findById(eventId).ifPresent(event -> event.failInvestment(reason));
     }
 
     /**
