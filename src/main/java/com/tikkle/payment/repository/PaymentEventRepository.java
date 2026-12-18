@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -32,6 +33,14 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
     List<PaymentEvent> findByStatus(PaymentStatus status);
 
     List<PaymentEvent> findByStatusAndCreatedAtBefore(PaymentStatus status, LocalDateTime dateTime);
+
+    // 승인 대기 건만 미투자로 끝낸다(거절·24시간 만료). 읽은 뒤 승인 등으로 상태가 바뀌었으면 아무것도 바꾸지 않고 0을 돌려준다.
+    // 호출한 쪽에 트랜잭션이 없으면 이 문장 하나로 커밋한다
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEvent p SET p.status = com.tikkle.payment.entity.enums.PaymentStatus.NOT_INVESTED, p.reason = :reason " +
+            "WHERE p.id = :id AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.PENDING_PURCHASE")
+    int skipIfPendingPurchase(@Param("id") Long id, @Param("reason") String reason);
 
     long countByUserIdAndStatus(Long userId, PaymentStatus status);
 

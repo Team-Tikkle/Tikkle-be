@@ -109,11 +109,6 @@ public class PaymentEvent {
         this.reason = null;
     }
 
-    public void skipInvestment(String reason) {
-        this.status = PaymentStatus.NOT_INVESTED;
-        this.reason = fitReasonLength(reason);
-    }
-
     public void failInvestment(String reason) {
         this.status = PaymentStatus.FAILED;
         this.reason = fitReasonLength(reason);

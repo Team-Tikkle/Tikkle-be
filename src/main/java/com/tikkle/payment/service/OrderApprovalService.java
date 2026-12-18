@@ -1,5 +1,7 @@
 package com.tikkle.payment.service;
 
+import com.tikkle.notification.entity.enums.NotificationType;
+import com.tikkle.notification.service.PushNotificationService;
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.exception.InvalidPaymentStatusException;
@@ -21,7 +23,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -31,10 +35,15 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class OrderApprovalService {
+    private static final String REJECT_REASON = "사용자에 의한 매수 거절";
+    private static final String EXPIRE_REASON = "매수 승인 대기 시간(24시간) 초과로 인한 시스템 거절";
+    private static final long PENDING_PURCHASE_TTL_HOURS = 24;
+
     private final PaymentEventRepository paymentEventRepository;
     private final LinkedAccountRepository linkedAccountRepository;
     private final UpbitDepositClient upbitDepositClient;
     private final SseConnectionManager sseConnectionManager;
+    private final PushNotificationService pushNotificationService;
 
     /**
      * 대기 중인 결제 건에 대해 매수를 승인하고, 업비트 API를 통해 원화 입금을 요청(2차 인증 발송)합니다.
@@ -172,6 +181,7 @@ public class OrderApprovalService {
 
     /**
      * 대기 중인 결제 건에 대해 매수를 거절(취소) 처리합니다.
+     * 승인 대기 상태일 때만 바꾸므로, 읽은 뒤 승인된 건은 거절하지 않고 덮어쓰지도 않습니다.
      *
      * @param userId 사용자 ID
      * @param eventId 거절할 결제 이벤트 ID
@@ -185,6 +195,35 @@ public class OrderApprovalService {
             throw new InvalidPaymentStatusException();
         }
 
-        event.skipInvestment("사용자에 의한 매수 거절");
+        if (paymentEventRepository.skipIfPendingPurchase(eventId, REJECT_REASON) == 0) {
+            log.warn("[OrderApprovalService] 거절 직전 상태가 바뀌어 거절하지 않음 - eventId: {}", eventId);
+            throw new InvalidPaymentStatusException();
+        }
+    }
+
+    /**
+     * 승인 대기로 24시간이 지난 결제 건을 미투자로 종료하고 사용자에게 알립니다.
+     * 건마다 승인 대기 상태일 때만 바꾸므로, 만료 직전에 승인된 건은 그대로 두고 알리지도 않습니다.
+     */
+    @Transactional
+    public void expireStalePendingOrders() {
+        LocalDateTime createdBefore = LocalDateTime.now().minusHours(PENDING_PURCHASE_TTL_HOURS);
+        List<PaymentEvent> candidates = paymentEventRepository.findByStatusAndCreatedAtBefore(PaymentStatus.PENDING_PURCHASE, createdBefore);
+
+        int expiredCount = 0;
+        for (PaymentEvent event : candidates) {
+            if (paymentEventRepository.skipIfPendingPurchase(event.getId(), EXPIRE_REASON) == 0) {
+                log.info("[OrderApprovalService] 만료 직전 상태가 바뀌어 만료하지 않음 - eventId: {}", event.getId());
+                continue;
+            }
+            String body = String.format("%s 결제 잔돈 %,d원 투자가 24시간 경과로 취소됐어요.",
+                    event.getMerchant(), event.getSpareChange());
+            pushNotificationService.send(event.getUserId(), NotificationType.ORDER_EXPIRED, body, event.getId());
+            expiredCount++;
+        }
+
+        if (expiredCount > 0) {
+            log.info("[OrderApprovalService] 만료된 매수 대기 건 NOT_INVESTED 처리 완료 - count: {}", expiredCount);
+        }
     }
 }

@@ -59,17 +59,6 @@ class PaymentEventTest {
     }
 
     @Test
-    @DisplayName("승인 대기 건을 건너뛰면 미투자가 되고 사유가 남는다")
-    void skipsInvestment() {
-        PaymentEvent event = pendingPurchaseEvent();
-
-        event.skipInvestment("사용자에 의한 매수 거절");
-
-        assertThat(event.getStatus()).isEqualTo(PaymentStatus.NOT_INVESTED);
-        assertThat(event.getReason()).isEqualTo("사용자에 의한 매수 거절");
-    }
-
-    @Test
     @DisplayName("매수에 실패하면 실패가 되고 사유가 남는다")
     void failsInvestment() {
         PaymentEvent event = pendingDepositEvent();
@@ -96,15 +85,12 @@ class PaymentEventTest {
     void truncatesReasonLongerThanColumn() {
         String longReason = "가".repeat(300);
         PaymentEvent failed = pendingDepositEvent();
-        PaymentEvent skipped = pendingPurchaseEvent();
         PaymentEvent reverted = pendingDepositEvent();
 
         failed.failInvestment(longReason);
-        skipped.skipInvestment(longReason);
         reverted.revertToPendingPurchase(longReason);
 
         assertThat(failed.getReason()).isEqualTo("가".repeat(255));
-        assertThat(skipped.getReason()).isEqualTo("가".repeat(255));
         assertThat(reverted.getReason()).isEqualTo("가".repeat(255));
     }
 
