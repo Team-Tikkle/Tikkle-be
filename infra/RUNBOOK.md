@@ -103,7 +103,7 @@ Actions의 배포 run에서 어느 단계가 실패했는지 본다.
 | --- | --- | --- |
 | `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `COOLSMS_API_KEY`, `COOLSMS_API_SECRET`, `COOLSMS_SENDER_NUMBER`, `FCM_CREDENTIALS_BASE64` | 사람(`put-app-secrets.ps1`) | 새 CoolSMS 키는 허용 IP 등록부터(8절) |
 | `PAYMENT_SECRET_KEY` | 사람(`put-app-secrets.ps1`) | 결제 수신 서명을 확인하는 키다. 앱 담당과 시점을 맞춰서만 바꾼다 — 따로 바꾸면 결제 수신이 모두 서명 오류로 거절된다 |
-| `JWT_SECRET` | Terraform(난수) | 바꾸면 모든 사용자가 로그아웃된다 |
+| `JWT_SECRET` | Terraform(난수) | 바꾸면 모든 사용자가 로그아웃된다(다시 로그인하면 된다). 바꾸는 법: `ssm_app.tf`의 `jwt_secret_version`을 1 올려 `apply` → 아래 "같은 이미지로 다시 배포". 키가 새었을 때 쓴다 |
 | `TIKKLE_ENCRYPT_SECRET_KEY` | Terraform(난수) | **바꾸지 않는다.** DB에 저장된 사용자 업비트 키를 이 키로 암호화했다 — 바꾸면 저장된 키를 모두 읽을 수 없다 |
 | `DB_URL`, `DB_USERNAME` | Terraform(RDS에서) | RDS를 바꿀 때만 바뀐다 |
 | `DB_PASSWORD` | Terraform(난수) | `database.tf`의 `db_password_version`을 올려 `apply` 하면 RDS와 SSM이 함께 바뀐다. 그 사이 앱은 옛 비밀번호로 새 연결을 못 맺으니 `apply` 바로 뒤에 다시 배포한다 |
