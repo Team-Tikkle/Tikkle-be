@@ -47,6 +47,7 @@
 > | `SMS_ATTEMPT:{purpose}:{phone}` | 인증번호 검증 실패 횟수 (5회 초과 시 무효화) | 인증번호와 동일 주기 |
 > | `SMS_COOLDOWN:{purpose}:{phone}` | 재발송 쿨다운 | 60초 |
 > | `SMS_DAILY:{purpose}:{phone}` | 일일 발송 횟수 (5회 한도) | 24시간 |
+> | `SMS_GLOBAL:{yyyyMMddHH}` | 서버 전체 시간당 발송 횟수 (기본 100회 한도, `tikkle.sms.global-hourly-limit`. 시각은 KST) | 2시간 |
 > | `SIGNUP_TOKEN:{phone}` / `PASSWORD_RESET_TOKEN:{phone}` | SMS 인증 완료 토큰 | 30분 |
 >
 > `{purpose}`는 `SmsPurpose` enum (`SIGNUP`, `PASSWORD_RESET`). 스케줄러용 분산 락은 존재하지 않으므로 **단일 인스턴스 운영을 전제**한다.

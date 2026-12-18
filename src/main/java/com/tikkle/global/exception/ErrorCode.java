@@ -30,6 +30,7 @@ public enum ErrorCode {
     SMS_SEND_COOLDOWN(HttpStatus.TOO_MANY_REQUESTS, "SMS-004", "인증번호는 1분에 한 번만 요청할 수 있습니다. 잠시 후 다시 시도해주세요."),
     SMS_DAILY_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "SMS-005", "하루 인증번호 요청 한도를 초과했습니다. 24시간 후 다시 시도해주세요."),
     VERIFICATION_ATTEMPT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "SMS-006", "인증번호 입력 횟수를 초과했습니다. 인증번호를 다시 요청해주세요."),
+    SMS_GLOBAL_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "SMS-007", "인증번호 요청이 많아 지금은 보낼 수 없습니다. 잠시 후 다시 시도해주세요."),
 
     // 유저 (User)
     USER_NOT_FOUND(HttpStatus.NOT_FOUND, "USER-001", "사용자를 찾을 수 없습니다."),
