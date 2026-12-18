@@ -84,7 +84,7 @@ CREATE TABLE `payment_events` (
     `reason`                VARCHAR(255)    NULL,       -- 미투자/실패 사유 등
     `created_at`            DATETIME        NOT NULL,
     `deposit_uuid`          VARCHAR(255)    NULL,       -- 업비트 원화 입금 요청 UUID (UNIQUE)
-    `deposit_requested_at`  DATETIME        NULL,       -- 입금 요청 시각 (폴링 타임아웃 기준)
+    `deposit_requested_at`  DATETIME        NULL,       -- 입금 요청 시작 시각 (폴링 타임아웃 기준). PENDING_PURCHASE 에서 값이 있고 30초가 안 지났으면 "승인 진행 중"
     `trade_uuid`            VARCHAR(255)    NULL,       -- 업비트 매수 주문 UUID (UNIQUE)
     `trade_requested_at`    DATETIME        NULL,       -- 매수 주문 시각 (폴링 타임아웃 기준)
     `target_coin_market`    VARCHAR(20)     NULL,       -- FK -> coin_metadata(market)

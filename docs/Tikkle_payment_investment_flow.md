@@ -250,15 +250,17 @@ stateDiagram-v2
 
 ### 8.1 `POST /api/payments/{eventId}/approve` — 매수 승인
 
-- 본인 소유 + `PENDING_PURCHASE` 상태의 건만 승인 가능 (행 잠금으로 동시 승인 방지)
+- 본인 소유 + `PENDING_PURCHASE` 상태의 건만 승인 가능
 - 연동 계좌와 2차 인증 수단이 등록되어 있어야 한다
 - 성공 시: 업비트에 **원화 입금 요청**(잔돈 금액, 등록된 2차 인증 수단으로 인증 발송) → `PENDING_DEPOSIT` 전이 + `deposit_uuid` 저장 → `200 OK` 즉시 응답
+- **업비트 응답을 기다리는 동안 결제 건을 잠그지 않는다.** 입금 요청 전에 `deposit_requested_at`에 요청 시작 시각을 "승인 진행 중" 표시로 먼저 기록하고(상태는 `PENDING_PURCHASE` 그대로), 응답을 받으면 표시가 그대로인지 확인한 뒤 `PENDING_DEPOSIT`으로 바꾼다. 표시가 걸린 지 30초가 안 된 건은 같은 건의 두 번째 승인·거절이 `PAYMENT-006`으로 바로 거절되고 24시간 만료도 건너뛴다. 30초가 지난 표시는 효력이 없다(서버가 업비트 호출 도중 멈춘 경우 다시 승인 가능). 입금 대기 210초 타임아웃은 이 요청 시작 시각부터 잰다
+- 상태 전이(승인 진행 중 표시, 입금 대기 전환, 거절·만료)는 모두 "지금 상태가 조건에 맞을 때만 바꾸는" UPDATE 한 문장이라, 먼저 바꾼 쪽만 성공하고 늦은 쪽이 앞선 결과를 덮어쓰지 않는다
 - **입금 요청 실패 시 `FAILED`로 마킹하지 않고 `PENDING_PURCHASE`를 유지한다.** 실제 출금은 2차 인증 완료 후에 일어나므로 요청 실패 시점에 되돌릴 것이 없고, 실패 확정 시 일시 오류만으로 투자 기회가 사라지기 때문이다(재시도 가능).
 
 | 에러 | 코드 | 상황 |
 | --- | --- | --- |
 | 결제 건 없음/타인 소유 | `PAYMENT-004` (404) | 존재하지 않거나 남의 건 (소유 여부 노출 방지를 위해 동일 처리) |
-| 상태 부적합 | `PAYMENT-006` (400) | `PENDING_PURCHASE`가 아닌 건 승인/거절 시도 |
+| 상태 부적합 | `PAYMENT-006` (400) | `PENDING_PURCHASE`가 아닌 건 승인/거절 시도, 승인이 진행 중인(30초 안) 건의 승인/거절 시도 |
 | 연동 계좌 없음 | `USER-003` (404) | 업비트 키 미등록 |
 | 2차 인증 수단 없음 | `USER-004` (400) | twoFactorProvider 미설정 |
 | 업비트 키 만료 | `UPBIT-010` (401) | 응답 code `UPBIT_INVALID_KEY` → **FE는 업비트 재연동 화면으로 유도** |
@@ -267,6 +269,7 @@ stateDiagram-v2
 ### 8.2 `POST /api/payments/{eventId}/reject` — 매수 거절
 
 - 본인 소유 + `PENDING_PURCHASE` 건만 가능 → `NOT_INVESTED` 전이 (사유: "사용자에 의한 매수 거절")
+- 승인이 진행 중인 건(8.1의 진행 중 표시가 30초 안)과 그 사이 승인된 건은 거절하지 않는다(`PAYMENT-006`)
 
 ### 8.3 `GET /api/payments/{eventId}/stream` — SSE 구독
 
@@ -430,7 +433,7 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | --- | --- | --- |
 | `UpbitDepositPollingScheduler` | 3초 | `PENDING_DEPOSIT` 입금 확인 → 매수 실행 (조회 실패 시 810초까지 재시도) |
 | `UpbitTradePollingScheduler` | 10초 | `PENDING_TRADE` 체결 추적 (10분 미체결 시 주문 취소, 20분까지 확인 재시도) |
-| `PendingOrderExpirationScheduler` | 매시 정각 | 24시간 경과한 `PENDING_PURCHASE` → `NOT_INVESTED` |
+| `PendingOrderExpirationScheduler` | 매시 정각 | 24시간 경과한 `PENDING_PURCHASE` → `NOT_INVESTED`. 승인이 진행 중이거나 그 사이 승인된 건은 건너뛰고, 실제로 바뀐 건에만 FCM `ORDER_EXPIRED` |
 | `AiPortfolioScheduler` | 02:00 / 14:00 KST | 성향 조합별 AI 추천 유니버스 생성 (DeepSeek) |
 | `CoinSyncScheduler` | 04:00 KST + 서버 기동 시 | 업비트 원화 마켓 메타데이터 동기화 (원화 외 마켓은 비활성). 실패해도 예외를 던지지 않아 기동을 막지 않고, 기존 메타데이터로 계속 운영한다 |
 

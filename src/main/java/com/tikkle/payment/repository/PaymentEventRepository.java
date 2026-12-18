@@ -2,15 +2,14 @@ package com.tikkle.payment.repository;
 
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentStatus;
-import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -25,13 +24,43 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
     @Query("DELETE FROM PaymentEvent p WHERE p.userId = :userId")
     void deleteAllByUserId(@Param("userId") Long userId);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT p FROM PaymentEvent p WHERE p.id = :id AND p.userId = :userId")
-    Optional<PaymentEvent> findByIdAndUserIdForUpdate(@Param("id") Long id, @Param("userId") Long userId);
-
     List<PaymentEvent> findByStatus(PaymentStatus status);
 
     List<PaymentEvent> findByStatusAndCreatedAtBefore(PaymentStatus status, LocalDateTime dateTime);
+
+    // 아래 상태 변경 쿼리는 조건에 맞을 때만 바꾸고 바뀐 행 수를 돌려준다. 읽은 뒤 다른 요청이 상태를 바꿨으면 0이다.
+    // 호출한 쪽에 트랜잭션이 없으면 이 문장 하나로 커밋한다.
+    // 승인 대기 건의 deposit_requested_at 은 "승인 진행 중" 표시다(업비트 입금 요청 시작 시각). staleBefore 보다 늦으면 아직 진행 중이다
+
+    // 승인 대기 건만 미투자로 끝낸다(거절·24시간 만료). 승인이 진행 중인 건은 바꾸지 않는다
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEvent p SET p.status = com.tikkle.payment.entity.enums.PaymentStatus.NOT_INVESTED, p.reason = :reason " +
+            "WHERE p.id = :id AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.PENDING_PURCHASE " +
+            "AND (p.depositRequestedAt IS NULL OR p.depositRequestedAt < :staleBefore)")
+    int skipIfPendingPurchase(@Param("id") Long id, @Param("reason") String reason, @Param("staleBefore") LocalDateTime staleBefore);
+
+    // 승인 진행 중 표시를 건다. 승인 대기이고 다른 승인이 진행 중이 아닐 때만
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEvent p SET p.depositRequestedAt = :startedAt " +
+            "WHERE p.id = :id AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.PENDING_PURCHASE " +
+            "AND (p.depositRequestedAt IS NULL OR p.depositRequestedAt < :staleBefore)")
+    int markApprovalStarted(@Param("id") Long id, @Param("startedAt") LocalDateTime startedAt, @Param("staleBefore") LocalDateTime staleBefore);
+
+    // 입금 요청이 접수되면 입금 대기로 바꾼다. 내가 건 진행 중 표시가 그대로일 때만. 요청 시작 시각은 입금 대기 타임아웃의 기준으로 남는다
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEvent p SET p.status = com.tikkle.payment.entity.enums.PaymentStatus.PENDING_DEPOSIT, p.depositUuid = :depositUuid " +
+            "WHERE p.id = :id AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.PENDING_PURCHASE AND p.depositRequestedAt = :startedAt")
+    int markDepositRequested(@Param("id") Long id, @Param("startedAt") LocalDateTime startedAt, @Param("depositUuid") String depositUuid);
+
+    // 입금 요청이 실패하면 내가 건 진행 중 표시를 지워 바로 다시 승인할 수 있게 한다
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEvent p SET p.depositRequestedAt = NULL " +
+            "WHERE p.id = :id AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.PENDING_PURCHASE AND p.depositRequestedAt = :startedAt")
+    int clearApprovalStarted(@Param("id") Long id, @Param("startedAt") LocalDateTime startedAt);
 
     long countByUserIdAndStatus(Long userId, PaymentStatus status);
 
