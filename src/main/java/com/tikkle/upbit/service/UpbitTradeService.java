@@ -3,6 +3,9 @@ package com.tikkle.upbit.service;
 import com.tikkle.upbit.client.UpbitOrderClient;
 import com.tikkle.upbit.dto.response.UpbitOrderResponse;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
+import com.tikkle.upbit.exception.UpbitOrderFailedException;
+import com.tikkle.upbit.exception.UpbitOrderInquiryFailedException;
+import com.tikkle.upbit.exception.UpbitOrderUnconfirmedException;
 import com.tikkle.user.entity.LinkedAccount;
 import com.tikkle.user.exception.LinkedAccountNotFoundException;
 import com.tikkle.user.repository.LinkedAccountRepository;
@@ -13,6 +16,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 사용자의 증권 계좌 정보를 이용하여 업비트 시장가 매수를 수행하는 서비스입니다.
@@ -43,6 +47,8 @@ public class UpbitTradeService {
      * <p>주문이 업비트에 접수된 뒤로는 어떤 실패가 나더라도 예외를 던지지 않고
      * {@code isPending=true}로 반환합니다. 예외를 던지면 이미 체결됐거나 체결될 주문의
      * uuid를 잃어버려 사용자의 코인이 유실되기 때문이며, 이후 추적은 매수 폴링 스케줄러가 맡습니다.
+     * 주문이 접수됐는지 알 수 없으면 {@link UpbitOrderUnconfirmedException}을 던집니다.
+     * 호출부는 같은 identifier로 다시 호출해 이어 가야 하며, 이때 주문이 두 번 접수되지는 않습니다.
      *
      * @param userId 매수를 수행할 사용자 ID
      * @param market 매수할 마켓 (예: KRW-BTC)
@@ -50,6 +56,8 @@ public class UpbitTradeService {
      * @param identifier 주문 멱등 식별자 (결제 이벤트당 고유)
      * @return 체결 결과 (평단가, 수량, 주문UUID, 지연여부)
      * @throws LinkedAccountNotFoundException 연동된 계좌가 없는 경우
+     * @throws UpbitOrderFailedException 업비트가 주문을 거절했고 접수된 주문도 없는 경우
+     * @throws UpbitOrderUnconfirmedException 주문이 접수됐는지 알 수 없는 경우
      */
     public TradeResult executeTrade(Long userId, String market, int krwAmount, String identifier) {
         log.info("[UpbitTradeService] 시장가 매수 주문 시작 - userId: {}, market: {}, krwAmount: {}, identifier: {}",
@@ -80,22 +88,28 @@ public class UpbitTradeService {
     /**
      * identifier를 멱등키로 사용해 시장가 매수 주문을 접수하고 주문 uuid를 반환합니다.
      * 주문 요청이 실패하면 응답만 유실됐거나 동일 identifier 재요청이 거부된 경우일 수 있으므로,
-     * identifier로 재조회해 실제 접수 여부를 확인한 뒤에만 실패로 확정합니다.
+     * identifier로 재조회해 접수된 주문이 있으면 그 주문을 이어 갑니다.
+     *
+     * <p>실패로 확정하는 것은 업비트가 주문을 거절했고 조회에서도 주문이 없을 때뿐입니다.
+     * 응답을 받지 못한 요청은 업비트가 아직 처리하는 중일 수 있어, 바로 뒤의 조회에 주문이 없어도 접수되지 않았다고 볼 수 없습니다.
      */
     private String placeOrderIdempotently(String market, int orderAmount, String accessKey, String secretKey, String identifier) {
         try {
             return upbitOrderClient.placeMarketBuyOrder(market, orderAmount, accessKey, secretKey, identifier).uuid();
-        } catch (UpbitInvalidKeyException e) {
-            // 키 문제면 identifier 재조회도 같은 이유로 실패하므로 즉시 전파한다
-            throw e;
-        } catch (Exception e) {
-            UpbitOrderResponse existing = upbitOrderClient.findOrderByIdentifier(identifier, accessKey, secretKey);
-            if (existing == null || existing.uuid() == null) {
-                throw e;
-            }
+        } catch (UpbitOrderFailedException | UpbitOrderUnconfirmedException e) {
+            // 키 문제(UpbitInvalidKeyException)는 재조회도 같은 이유로 실패하므로 여기서 잡지 않고 그대로 전파한다
+            UpbitOrderResponse existing = findAcceptedOrder(identifier, accessKey, secretKey).orElseThrow(() -> e);
             log.warn("[UpbitTradeService] 주문 요청은 실패했으나 identifier로 접수된 주문을 확인, 해당 주문을 이어서 추적 - identifier: {}, uuid: {}",
-                    identifier, existing.uuid(), e);
+                    identifier, existing.uuid());
             return existing.uuid();
+        }
+    }
+
+    private Optional<UpbitOrderResponse> findAcceptedOrder(String identifier, String accessKey, String secretKey) {
+        try {
+            return upbitOrderClient.findOrderByIdentifier(identifier, accessKey, secretKey);
+        } catch (UpbitOrderInquiryFailedException e) {
+            throw new UpbitOrderUnconfirmedException();
         }
     }
 

@@ -10,6 +10,7 @@ import com.tikkle.upbit.dto.response.UpbitDepositResponse;
 import com.tikkle.upbit.exception.UpbitDepositInquiryFailedException;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
 import com.tikkle.upbit.exception.UpbitOrderFailedException;
+import com.tikkle.upbit.exception.UpbitOrderUnconfirmedException;
 import com.tikkle.upbit.service.UpbitTradeService;
 import com.tikkle.user.entity.LinkedAccount;
 import com.tikkle.user.repository.LinkedAccountRepository;
@@ -96,7 +97,16 @@ public class UpbitDepositPollingProcessor {
 
                 String targetMarket = info.targetMarket() != null ? info.targetMarket() : DEFAULT_FALLBACK_MARKET;
                 String coinName = info.coinName() != null ? info.coinName() : "코인";
-                var result = upbitTradeService.executeTrade(info.userId(), targetMarket, info.spareChange(), buildOrderIdentifier(eventId));
+                UpbitTradeService.TradeResult result;
+                try {
+                    result = upbitTradeService.executeTrade(info.userId(), targetMarket, info.spareChange(), buildOrderIdentifier(eventId));
+                } catch (UpbitOrderUnconfirmedException e) {
+                    // 주문이 접수됐는지 알 수 없다. 실패로 확정하면 실제로 산 코인을 잃어버리므로 상태를 그대로 두고 다음 주기에
+                    // 같은 식별자로 다시 요청한다. 이미 접수됐으면 업비트가 중복으로 거절하고 식별자 조회로 그 주문을 찾는다.
+                    log.error("[UpbitDepositPollingProcessor] 매수 주문 접수 여부 확인 실패 - eventId: {}, retryExpired: {}", eventId, retryExpired);
+                    if (retryExpired) self.handleOrderUnconfirmed(eventId);
+                    return;
+                }
 
                 self.handleTradeResult(eventId, result, coinName);
             } else if ("REJECTED".equalsIgnoreCase(response.state()) || "CANCELED".equalsIgnoreCase(response.state())) {
@@ -273,6 +283,26 @@ public class UpbitDepositPollingProcessor {
         // 일반 실패 화면에는 입금 내역을 확인하라는 안내가 없으므로, SSE 전달 여부와 무관하게 푸시로 알린다.
         notifyByFcm(eventId, NotificationType.DEPOSIT_FAILED,
                 "입금 여부를 확인하지 못해 투자를 중단했어요. 2차 인증을 마쳤다면 업비트에서 입금 내역을 확인해 주세요.");
+    }
+
+    /**
+     * 재시도 기한이 지나도록 매수 주문이 접수됐는지 확인하지 못한 건을 종결합니다.
+     * 코인을 샀는지 원화가 남았는지 알 수 없으므로 원화의 위치를 단정하지 않고 업비트에서 확인하도록 안내합니다.
+     */
+    @Transactional
+    public void handleOrderUnconfirmed(Long eventId) {
+        log.error("[UpbitDepositPollingProcessor] 재시도 기한 초과, 매수 주문 결과 확인 불가로 종결 - eventId: {}", eventId);
+        recordFailure(eventId, "매수 주문 결과를 확인하지 못해 종결. 체결됐거나 원화가 업비트 계좌에 남아 있을 수 있음");
+        String body = "매수 결과를 확인하지 못했어요. 업비트 앱에서 주문 내역을 확인해 주세요.";
+        Map<String, Object> errorData = Map.of(
+                "status", "FAILED",
+                "message", body
+        );
+        sseConnectionManager.send(eventId, "FAILED", errorData);
+        sseConnectionManager.complete(eventId);
+
+        // 일반 실패 화면에는 주문 내역을 확인하라는 안내가 없으므로, SSE 전달 여부와 무관하게 푸시로 알린다.
+        notifyByFcm(eventId, NotificationType.TRADE_FAILED, body);
     }
 
     @Transactional

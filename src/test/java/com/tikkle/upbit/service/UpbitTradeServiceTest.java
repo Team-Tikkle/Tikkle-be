@@ -4,6 +4,7 @@ import com.tikkle.support.IntegrationTest;
 import com.tikkle.support.UpbitMockServer;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
 import com.tikkle.upbit.exception.UpbitOrderFailedException;
+import com.tikkle.upbit.exception.UpbitOrderUnconfirmedException;
 import com.tikkle.upbit.service.UpbitTradeService.TradeResult;
 import com.tikkle.user.entity.User;
 import com.tikkle.user.entity.enums.TwoFactorProvider;
@@ -11,6 +12,8 @@ import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.List;
@@ -30,6 +33,15 @@ class UpbitTradeServiceTest extends IntegrationTest {
             """;
     private static final String SERVER_ERROR = """
             {"error": {"name": "server_error", "message": "일시적인 오류입니다."}}
+            """;
+    private static final String INSUFFICIENT_FUNDS = """
+            {"error": {"name": "insufficient_funds_bid", "message": "주문 가능한 금액(KRW)이 부족합니다."}}
+            """;
+    private static final String MARKET_OFFLINE = """
+            {"error": {"name": "market_offline", "message": "시스템 점검 중입니다. 점검이 완료된 후에 다시 시도해주세요."}}
+            """;
+    private static final String ORDER_NOT_FOUND = """
+            {"error": {"name": "order_not_found", "message": "주문을 찾지 못했습니다."}}
             """;
 
     @Autowired
@@ -128,17 +140,54 @@ class UpbitTradeServiceTest extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("주문 요청이 실패했고 식별자로도 주문이 없으면 주문 실패 예외가 난다")
-    void failsWhenOrderWasNotAccepted() {
-        UpbitMockServer.enqueueJson(500, SERVER_ERROR);
-        UpbitMockServer.enqueueJson(404, """
-                {"error": {"name": "order_not_found", "message": "주문을 찾지 못했습니다."}}
-                """);
+    @DisplayName("업비트가 주문을 거절했고 식별자로도 주문이 없으면 주문 실패 예외가 난다")
+    void failsWhenOrderWasRejected() {
+        UpbitMockServer.enqueueJson(400, INSUFFICIENT_FUNDS);
+        UpbitMockServer.enqueueJson(404, ORDER_NOT_FOUND);
 
         assertThatThrownBy(() -> upbitTradeService.executeTrade(user.getId(), MARKET, 5500, IDENTIFIER))
                 .isInstanceOf(UpbitOrderFailedException.class);
 
         assertThat(UpbitMockServer.receivedRequests()).hasSize(2);
+    }
+
+    @ParameterizedTest(name = "주문 응답 {0}, 식별자 조회 응답 {1}")
+    @DisplayName("주문이 접수됐는지 알 수 없으면 주문 실패가 아니라 접수 미확인 예외가 난다")
+    @CsvSource({"500, 404", "408, 404", "418, 404", "429, 404", "500, 500", "400, 500", "400, 429"})
+    void reportsUnconfirmedWhenAcceptanceIsUnknown(int orderStatus, int lookupStatus) {
+        UpbitMockServer.enqueueJson(orderStatus, orderStatus == 400 ? INSUFFICIENT_FUNDS : SERVER_ERROR);
+        UpbitMockServer.enqueueJson(lookupStatus, lookupStatus == 404 ? ORDER_NOT_FOUND : SERVER_ERROR);
+
+        assertThatThrownBy(() -> upbitTradeService.executeTrade(user.getId(), MARKET, 5500, IDENTIFIER))
+                .isInstanceOf(UpbitOrderUnconfirmedException.class);
+
+        assertThat(UpbitMockServer.receivedRequests()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("업비트 점검으로 주문과 식별자 조회가 모두 거절되면 키 오류가 아니라 접수 미확인 예외가 난다")
+    void reportsUnconfirmedWhenUpbitIsUnderMaintenance() {
+        UpbitMockServer.enqueueJson(403, MARKET_OFFLINE);
+        UpbitMockServer.enqueueJson(403, MARKET_OFFLINE);
+
+        assertThatThrownBy(() -> upbitTradeService.executeTrade(user.getId(), MARKET, 5500, IDENTIFIER))
+                .isInstanceOf(UpbitOrderUnconfirmedException.class);
+
+        assertThat(UpbitMockServer.receivedRequests()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("주문 응답에 주문 번호가 없으면 식별자로 조회한 주문을 이어서 추적한다")
+    void continuesWithIdentifierWhenOrderResponseHasNoUuid() {
+        UpbitMockServer.enqueueJson(201, "{}");
+        UpbitMockServer.enqueueJson(200, ORDER_ACCEPTED);
+        UpbitMockServer.enqueueJson(500, SERVER_ERROR);
+
+        TradeResult result = upbitTradeService.executeTrade(user.getId(), MARKET, 5500, IDENTIFIER);
+
+        assertThat(result.isPending()).isTrue();
+        assertThat(result.tradeUuid()).isEqualTo("order-uuid-1");
+        assertThat(UpbitMockServer.receivedRequests().get(1).getPath()).isEqualTo("/v1/order?identifier=" + IDENTIFIER);
     }
 
     @Test
