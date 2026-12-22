@@ -1,8 +1,17 @@
 package com.tikkle.support;
 
 import com.tikkle.global.security.jwt.JwtProvider;
+import com.tikkle.investment.entity.AiRecommendationHistory;
 import com.tikkle.investment.entity.Coin;
+import com.tikkle.investment.entity.InvestmentProfile;
+import com.tikkle.investment.entity.enums.CryptoTheme;
+import com.tikkle.investment.entity.enums.DiversificationType;
+import com.tikkle.investment.entity.enums.MemeAcceptance;
+import com.tikkle.investment.entity.enums.RiskTolerance;
+import com.tikkle.investment.entity.enums.TrendSensitivity;
+import com.tikkle.investment.repository.AiRecommendationHistoryRepository;
 import com.tikkle.investment.repository.CoinRepository;
+import com.tikkle.investment.repository.InvestmentProfileRepository;
 import com.tikkle.payment.entity.PaymentCategoryMapping;
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentCategory;
@@ -22,6 +31,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -41,6 +51,8 @@ public class TestDataFactory {
     private final CoinRepository coinRepository;
     private final CategorySpareChangeRuleRepository categorySpareChangeRuleRepository;
     private final PaymentCategoryMappingRepository paymentCategoryMappingRepository;
+    private final InvestmentProfileRepository investmentProfileRepository;
+    private final AiRecommendationHistoryRepository aiRecommendationHistoryRepository;
     private final JwtProvider jwtProvider;
 
     // 전화번호는 UNIQUE 라서 테스트마다 겹치지 않게 번호를 올린다
@@ -52,6 +64,8 @@ public class TestDataFactory {
                            CoinRepository coinRepository,
                            CategorySpareChangeRuleRepository categorySpareChangeRuleRepository,
                            PaymentCategoryMappingRepository paymentCategoryMappingRepository,
+                           InvestmentProfileRepository investmentProfileRepository,
+                           AiRecommendationHistoryRepository aiRecommendationHistoryRepository,
                            JwtProvider jwtProvider) {
         this.userRepository = userRepository;
         this.linkedAccountRepository = linkedAccountRepository;
@@ -59,6 +73,8 @@ public class TestDataFactory {
         this.coinRepository = coinRepository;
         this.categorySpareChangeRuleRepository = categorySpareChangeRuleRepository;
         this.paymentCategoryMappingRepository = paymentCategoryMappingRepository;
+        this.investmentProfileRepository = investmentProfileRepository;
+        this.aiRecommendationHistoryRepository = aiRecommendationHistoryRepository;
         this.jwtProvider = jwtProvider;
     }
 
@@ -104,6 +120,33 @@ public class TestDataFactory {
         return paymentCategoryMappingRepository.save(PaymentCategoryMapping.builder()
                 .keyword(keyword)
                 .category(category)
+                .build());
+    }
+
+    /**
+     * 중립적인 성향(HOLD, PARTIAL_TREND)에 관심 테마만 다른 투자 성향을 만듭니다.
+     */
+    public InvestmentProfile createInvestmentProfile(User user, CryptoTheme... themes) {
+        return investmentProfileRepository.save(InvestmentProfile.builder()
+                .user(user)
+                .riskTolerance(RiskTolerance.HOLD)
+                .trendSensitivity(TrendSensitivity.PARTIAL_TREND)
+                .cryptoThemes(Set.of(themes))
+                .diversificationType(DiversificationType.BALANCED)
+                .memeAcceptance(MemeAcceptance.NONE)
+                .build());
+    }
+
+    /**
+     * AI 가 만든 추천 후보군의 DB 이력을 만듭니다. 성향 키는 {@link #createInvestmentProfile} 의 성향과 같습니다.
+     */
+    public AiRecommendationHistory createCandidateHistory(String candidatesJson) {
+        return aiRecommendationHistoryRepository.save(AiRecommendationHistory.builder()
+                .profileHashKey(RiskTolerance.HOLD.name() + ":" + TrendSensitivity.PARTIAL_TREND.name())
+                .fngIndex("50")
+                .btcDominance("50")
+                .weeklyTrend("0")
+                .candidatesJson(candidatesJson)
                 .build());
     }
 

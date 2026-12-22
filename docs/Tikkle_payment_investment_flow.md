@@ -124,8 +124,8 @@ sequenceDiagram
 
 | 순서 | 검사 | 방법 | 실패 시 |
 | --- | --- | --- | --- |
-| 1 | **중복 결제 차단** | Redis `SETNX payment:tx:{transactionId}` (TTL 24h). 선점 실패 = 중복 | `PAYMENT-009` (409) |
-| 2 | **투자 비활성** | Redis 유저 설정 캐시(`user:settings:{userId}`)의 `isInvestmentEnabled` 확인 (미스 시 DB 폴백 후 re-warming) | `PAYMENT-011` (409) |
+| 1 | **중복 결제 차단** | Redis `SETNX payment:tx:{transactionId}` (TTL 24h). 선점 실패 = 중복 (Redis 장애 시 건너뜀) | `PAYMENT-009` (409) |
+| 2 | **투자 비활성** | Redis 유저 설정 캐시(`user:settings:{userId}`)의 `isInvestmentEnabled` 확인 (미스 시 DB 폴백 후 re-warming, Redis 장애 시 DB 값만 사용) | `PAYMENT-011` (409) |
 | 3 | **타겟 카드 매칭** | 요청의 카드사+끝4자리가 등록된 타겟 카드와 일치해야 함 | `PAYMENT-008` (409) |
 
 **멱등 키(`payment:tx:{transactionId}`)를 남기는 경우와 지우는 경우**
@@ -136,8 +136,18 @@ sequenceDiagram
 | 중복으로 거절 (`PAYMENT-009`) | 유지 — 중복 요청은 먼저 온 요청이 남긴 키를 지우지 않는다 | 1번에서 `PAYMENT-009` |
 | 2·3번에서 차단 (투자 비활성, 타겟 카드 불일치) | 삭제 | 다시 판정해 같은 응답 |
 | 이후 단계에서 예외 (처리 실패) | 삭제 | 처음부터 다시 처리 — 일시 오류로 정상 결제가 영구 차단되지 않게 한다 |
+| Redis 장애로 1번을 확인하지 못함 | 선점하지 않음 — 키 없이 2번부터 처리한다 | 이미 원장에 저장된 건이면 저장 단계에서 `PAYMENT-009` |
 
 > 멱등 키가 없는 상태(TTL 만료, Redis 초기화 등)에서 이미 처리한 요청이 다시 오면 Redis 단계를 지나 분류·추천까지 실행되지만, 원장 저장이 DB 유니크 제약(`transaction_id`)에 걸려 `PAYMENT-009`(409)로 끝난다. 미투자로 끝나는 경로도 같다. 이때 그 요청이 새로 선점한 키는 지우지 않으므로 다음 요청부터는 다시 1번에서 끝난다.
+
+**Redis 장애 시**
+
+앱은 전송에 실패한 결제를 다시 보내지 않으므로, Redis가 응답하지 않아도 결제를 거절하지 않고 DB로 처리한다.
+
+- Redis 명령은 최대 1초만 기다린다(`spring.data.redis.timeout`). 결제 한 건이 Redis를 부르는 곳은 멱등 키·유저 설정·추천 후보군 세 곳이라, 장애 중에는 응답이 최대 약 3초 늦어진다.
+- 유저 설정과 추천 후보군은 DB에서 읽고, 응답하지 않는 Redis에 다시 적재하지 않는다.
+- 멱등 키를 확인하지 못한 결제마다 ERROR 로그가 한 줄 남는다(운영 알람 대상).
+- 처리에 실패한 뒤 멱등 키를 지우지 못하면 로그만 남기고 원래 오류를 응답한다.
 
 ---
 
@@ -175,7 +185,7 @@ sequenceDiagram
 
 **Stage 2 — 실시간 스코어링 (결제 시점, `PortfolioScoringEngine`)**
 
-1. 유저 성향 해시로 Redis에서 후보군 조회 (미스 시 DB 최신 이력 폴백 + Redis 재적재)
+1. 유저 성향 해시로 Redis에서 후보군 조회 (미스 시 DB 최신 이력 폴백 + Redis 재적재, Redis 장애 시 DB 최신 이력만 사용)
 2. `COIN_METADATA`에 존재하는 유효 마켓만 필터링 (메타데이터는 `CoinSyncScheduler`가 매일 04:00 KST와 서버 기동 시 동기화하며, 원화(`KRW-`) 마켓만 활성으로 둔다)
 3. 업비트 실시간 시세 일괄 조회 + 유저의 **최근 매수 이력 10건** 조회
 4. AHP 가중치(합계 1.0, 성향에 따라 동적 배분) 기반 점수 산출:
