@@ -24,6 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
 import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -77,6 +78,7 @@ public class PaymentService {
      * 결제 스크래핑 요청을 처리하는 메인 파이프라인 메서드입니다.
      * 중복 결제 검증, AI 카테고리 분류, 잔돈 규칙 적용, 타겟 코인 추천 후 결제 이벤트를 영속화합니다.
      * 중복으로 거절한 요청은 멱등 키를 그대로 두고, 처리하지 못했거나 업무 규칙으로 거절한 요청만 키를 지웁니다.
+     * Redis 가 응답하지 않으면 멱등 키 없이 처리하고, 같은 거래의 중복은 원장의 유니크 제약이 막습니다.
      * 
      * @param request 안드로이드에서 수신된 결제 정보 DTO
      * @return 결제 처리 결과 및 추천 코인 정보 DTO
@@ -85,14 +87,7 @@ public class PaymentService {
         // 1단계: 결제 검증
         String redisTxKey = "payment:tx:" + request.transactionId();
 
-        // 같은 거래를 먼저 받은 요청이 있으면 그 요청이 남긴 키를 건드리지 않고 끝낸다
-        Boolean isFirstRequest = redisTemplate.opsForValue()
-                .setIfAbsent(redisTxKey, "Y", 24, TimeUnit.HOURS);
-
-        if (Boolean.FALSE.equals(isFirstRequest)) {
-            log.info("[PaymentService] 중복 결제 요청 조기 종료 (Redis Hit) - transactionId: {}", request.transactionId());
-            throw new DuplicatePaymentException();
-        }
+        boolean keyAcquired = acquireTransactionKey(redisTxKey, request.transactionId());
 
         try {
             // Redis에서 유저 설정 통째로 가져오기
@@ -144,8 +139,44 @@ public class PaymentService {
         } catch (Exception e) {
             // 처리하지 못했거나 업무 규칙으로 거절한 요청은 키를 지워, 같은 요청이 다시 오면 다시 판정한다
             log.error("[PaymentService] 결제 처리 중 오류 발생, Redis 캐시 정리 - transactionId: {}", request.transactionId(), e);
-            redisTemplate.delete(redisTxKey);
+            if (keyAcquired) {
+                releaseTransactionKey(redisTxKey, request.transactionId());
+            }
             throw e;
+        }
+    }
+
+    /**
+     * 멱등 키를 선점한다. 같은 거래를 먼저 받은 요청이 있으면 그 요청이 남긴 키를 건드리지 않고 중복으로 거절한다.
+     *
+     * @return 키를 선점했으면 true, Redis 장애로 확인하지 못해 키 없이 처리해야 하면 false
+     */
+    private boolean acquireTransactionKey(String redisTxKey, String transactionId) {
+        try {
+            Boolean isFirstRequest = redisTemplate.opsForValue()
+                    .setIfAbsent(redisTxKey, "Y", 24, TimeUnit.HOURS);
+
+            if (Boolean.FALSE.equals(isFirstRequest)) {
+                log.info("[PaymentService] 중복 결제 요청 조기 종료 (Redis Hit) - transactionId: {}", transactionId);
+                throw new DuplicatePaymentException();
+            }
+            return true;
+        } catch (DataAccessException e) {
+            // 앱은 실패한 전송을 다시 보내지 않으므로 여기서 멈추면 결제를 잃는다. 중복은 원장 저장 때 걸러진다
+            log.error("[PaymentService] 멱등 키를 확인하지 못해 원장 중복 검사만으로 처리합니다 - transactionId: {}, reason: {}",
+                    transactionId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 선점한 멱등 키를 지운다. 지우지 못해도 처리 실패의 원래 원인이 응답에 남도록 예외를 던지지 않는다.
+     */
+    private void releaseTransactionKey(String redisTxKey, String transactionId) {
+        try {
+            redisTemplate.delete(redisTxKey);
+        } catch (DataAccessException e) {
+            log.warn("[PaymentService] 멱등 키 삭제 실패 - transactionId: {}, reason: {}", transactionId, e.getMessage());
         }
     }
 

@@ -14,6 +14,7 @@ import com.tikkle.upbit.client.UpbitTickerClient;
 import com.tikkle.upbit.dto.response.UpbitTickerResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -59,18 +60,7 @@ public class TargetCoinRecommendationService {
 
         if (profile != null) {
             String hashKey = aiPortfolioService.generateProfileHashKey(profile);
-            String redisKey = "ai:candidates:" + hashKey;
-            String jsonCandidates = redisTemplate.opsForValue().get(redisKey);
-
-            if (jsonCandidates == null) {
-                log.warn("[TargetCoinRecommendationService] Redis 캐시 미스 - DB에서 최근 내역(Fallback) 조회 시도 (hashKey: {})", hashKey);
-                AiRecommendationHistory history = aiRecommendationHistoryRepository.findTopByProfileHashKeyOrderByIdDesc(hashKey).orElse(null);
-                if (history != null) {
-                    jsonCandidates = history.getCandidatesJson();
-                    redisTemplate.opsForValue().set(redisKey, jsonCandidates, Duration.ofHours(12));
-                    log.info("[TargetCoinRecommendationService] DB 조회 성공 및 Redis 적재 완료 (hashKey: {})", hashKey);
-                }
-            }
+            String jsonCandidates = findCandidatesJson(hashKey);
 
             if (jsonCandidates != null) {
                 try {
@@ -128,5 +118,45 @@ public class TargetCoinRecommendationService {
                 });
 
         return new CoinRecommendation(targetMarket, targetCoinName, targetCoin);
+    }
+
+    /**
+     * 성향에 맞는 AI 후보군을 Redis에서 읽고, 캐시 미스나 Redis 장애 시 DB의 최근 이력으로 대신한다.
+     *
+     * @return 후보군 JSON. Redis와 DB 어디에도 없으면 null
+     */
+    private String findCandidatesJson(String hashKey) {
+        String redisKey = "ai:candidates:" + hashKey;
+        boolean cacheAvailable = true;
+
+        try {
+            String cachedCandidates = redisTemplate.opsForValue().get(redisKey);
+            if (cachedCandidates != null) {
+                return cachedCandidates;
+            }
+            log.warn("[TargetCoinRecommendationService] Redis 캐시 미스 - DB에서 최근 내역(Fallback) 조회 시도 (hashKey: {})", hashKey);
+        } catch (DataAccessException e) {
+            // 응답하지 않는 Redis에 다시 쓰면 같은 장애를 한 번 더 기다리게 되므로 캐시는 채우지 않는다
+            cacheAvailable = false;
+            log.warn("[TargetCoinRecommendationService] 후보군 캐시 조회 실패 (DB 조회로 대체) - hashKey: {}, reason: {}", hashKey, e.getMessage());
+        }
+
+        AiRecommendationHistory history = aiRecommendationHistoryRepository.findTopByProfileHashKeyOrderByIdDesc(hashKey).orElse(null);
+        if (history == null) {
+            return null;
+        }
+        if (cacheAvailable) {
+            cacheCandidates(redisKey, hashKey, history.getCandidatesJson());
+        }
+        return history.getCandidatesJson();
+    }
+
+    private void cacheCandidates(String redisKey, String hashKey, String jsonCandidates) {
+        try {
+            redisTemplate.opsForValue().set(redisKey, jsonCandidates, Duration.ofHours(12));
+            log.info("[TargetCoinRecommendationService] DB 조회 성공 및 Redis 적재 완료 (hashKey: {})", hashKey);
+        } catch (DataAccessException e) {
+            log.warn("[TargetCoinRecommendationService] 후보군 캐시 저장 실패 - hashKey: {}, reason: {}", hashKey, e.getMessage());
+        }
     }
 }

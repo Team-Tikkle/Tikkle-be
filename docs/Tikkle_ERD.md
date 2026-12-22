@@ -40,7 +40,7 @@
 > |---|---|---|
 > | `refresh_token` (RedisHash) | 리프레시 토큰 | 토큰 만료시간 |
 > | `payment:tx:{transactionId}` | 결제 멱등성 키 (SETNX) | 24시간 |
-> | `user:settings:{userId}` (Hash) | 유저 설정 캐시 (투자 on/off, 타겟 카드, 카테고리별 규칙) | 무기한 (설정 변경 시 갱신, 탈퇴 시 삭제) |
+> | `user:settings:v2:{userId}` (Hash) | 유저 설정 캐시 (투자 on/off, 타겟 카드, 카테고리별 규칙). 필드와 값 모두 문자열이고, 저장 형식이 바뀌면 `v2`를 올린다 | 무기한 (설정 변경 시 갱신, 탈퇴 시 삭제) |
 > | `insight:market-topics` | 마켓 토픽 목록 캐시 | 12시간 (수집 배치 완료 시 무효화) |
 > | `ai:candidates:{profileHashKey}` | AI 추천 유니버스 후보군 (예: `BUY_MORE:FULL_TREND`) | 12시간 |
 > | `SMS_AUTH:{purpose}:{phone}` | SMS 인증번호 | 3분 |
