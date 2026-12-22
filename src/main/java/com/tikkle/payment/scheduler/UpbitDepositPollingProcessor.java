@@ -11,6 +11,7 @@ import com.tikkle.upbit.exception.UpbitDepositInquiryFailedException;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
 import com.tikkle.upbit.exception.UpbitOrderFailedException;
 import com.tikkle.upbit.exception.UpbitOrderUnconfirmedException;
+import com.tikkle.upbit.service.UpbitPortfolioUpdater;
 import com.tikkle.upbit.service.UpbitTradeService;
 import com.tikkle.user.entity.LinkedAccount;
 import com.tikkle.user.repository.LinkedAccountRepository;
@@ -46,19 +47,21 @@ public class UpbitDepositPollingProcessor {
     private final LinkedAccountRepository linkedAccountRepository;
     private final UpbitDepositClient upbitDepositClient;
     private final UpbitTradeService upbitTradeService;
+    private final UpbitPortfolioUpdater portfolioUpdater;
     private final SseConnectionManager sseConnectionManager;
     private final PushNotificationService pushNotificationService;
 
     public void processEvent(Long eventId) {
+        EventInfo info = self.getEventInfo(eventId);
+        if (info == null) return;
+
+        LocalDateTime baseTime = info.depositRequestedAt() != null ? info.depositRequestedAt() : info.createdAt();
+        LocalDateTime now = LocalDateTime.now();
+        boolean expired = baseTime.plusSeconds(TIMEOUT_SECONDS).isBefore(now);
+        boolean retryExpired = baseTime.plusSeconds(TIMEOUT_SECONDS + RETRY_GRACE_SECONDS).isBefore(now);
+        boolean depositArrived = false;
+
         try {
-            EventInfo info = self.getEventInfo(eventId);
-            if (info == null) return;
-
-            LocalDateTime baseTime = info.depositRequestedAt() != null ? info.depositRequestedAt() : info.createdAt();
-            LocalDateTime now = LocalDateTime.now();
-            boolean expired = baseTime.plusSeconds(TIMEOUT_SECONDS).isBefore(now);
-            boolean retryExpired = baseTime.plusSeconds(TIMEOUT_SECONDS + RETRY_GRACE_SECONDS).isBefore(now);
-
             // 계좌 정보가 없으면 입금 상태를 확인할 방법이 없으므로 경과 시간만으로 판단한다
             if (info.account() == null) {
                 if (expired) {
@@ -90,6 +93,7 @@ public class UpbitDepositPollingProcessor {
 
             // 2. 상태가 ACCEPTED 인 경우 매수 체결 진행. 경과 시간과 무관하게 입금이 도착했으면 진행한다
             if ("ACCEPTED".equalsIgnoreCase(response.state())) {
+                depositArrived = true;
                 if (expired) {
                     log.warn("[UpbitDepositPollingProcessor] 타임아웃 경과 후 입금 도착 확인, 매수 진행 - eventId: {}", eventId);
                 }
@@ -108,7 +112,7 @@ public class UpbitDepositPollingProcessor {
                     return;
                 }
 
-                self.handleTradeResult(eventId, result, coinName);
+                self.handleTradeResult(eventId, result, targetMarket, coinName);
             } else if ("REJECTED".equalsIgnoreCase(response.state()) || "CANCELED".equalsIgnoreCase(response.state())) {
                 log.warn("[UpbitDepositPollingProcessor] 입금 거절/취소 - eventId: {}, state: {}", eventId, response.state());
                 self.handleDepositFailed(eventId);
@@ -127,8 +131,15 @@ public class UpbitDepositPollingProcessor {
             log.error("[UpbitDepositPollingProcessor] 업비트 매수 주문 실패 - eventId: {}", eventId, e);
             self.handleTradeFailed(eventId);
         } catch (Exception e) {
-            log.error("[UpbitDepositPollingProcessor] 폴링 중 에러 발생 - eventId: {}", eventId, e);
-            self.handleGeneralError(eventId, e.getMessage());
+            // DB 순단처럼 어디까지 진행됐는지 알 수 없는 오류다. 입금이나 매수가 이미 이뤄졌을 수 있으므로 실패로 확정하지 않고
+            // 다음 주기에 처음부터 다시 처리한다. 주문은 같은 식별자로 나가고 체결 반영은 한 트랜잭션이라 두 번 반영되지 않는다.
+            log.error("[UpbitDepositPollingProcessor] 폴링 중 에러 발생 - eventId: {}, retryExpired: {}", eventId, retryExpired, e);
+            if (!retryExpired) return;
+            if (depositArrived) {
+                self.handleOrderUnconfirmed(eventId);
+            } else {
+                self.handleUnconfirmed(eventId);
+            }
         }
     }
 
@@ -181,8 +192,13 @@ public class UpbitDepositPollingProcessor {
         }
     }
 
+    /**
+     * 매수 주문의 결과를 기록합니다.
+     * 체결된 경우 보유 수량과 결제 건을 한 트랜잭션에서 저장합니다. 나눠 저장하면 결제 건 기록만 실패했을 때
+     * 다음 주기에 같은 체결을 다시 처리하면서 보유 수량을 두 번 더하게 됩니다.
+     */
     @Transactional
-    public void handleTradeResult(Long eventId, UpbitTradeService.TradeResult result, String coinName) {
+    public void handleTradeResult(Long eventId, UpbitTradeService.TradeResult result, String market, String coinName) {
         PaymentEvent event = paymentEventRepository.findById(eventId).orElse(null);
         if (event == null) return;
 
@@ -195,6 +211,7 @@ public class UpbitDepositPollingProcessor {
             sseConnectionManager.send(eventId, "PENDING_TRADE", pendingData);
             sseConnectionManager.complete(eventId);
         } else {
+            portfolioUpdater.updatePortfolio(event.getUserId(), market, result);
             event.completeInvestment(result.executedVolume(), result.executedPrice());
 
             Map<String, Object> successData = Map.of(
@@ -245,22 +262,6 @@ public class UpbitDepositPollingProcessor {
         if (!delivered) {
             notifyByFcm(eventId, NotificationType.TRADE_FAILED,
                     "매수 주문이 접수되지 못했어요. 입금된 원화는 업비트 계좌에 있습니다.");
-        }
-    }
-
-    @Transactional
-    public void handleGeneralError(Long eventId, String errorMessage) {
-        recordFailure(eventId, "매수 처리 중 예기치 못한 오류: " + errorMessage);
-        Map<String, Object> errorData = Map.of(
-                "status", "FAILED",
-                "message", "매수 처리 중 예기치 못한 서버 오류"
-        );
-        boolean delivered = sseConnectionManager.send(eventId, "FAILED", errorData);
-        sseConnectionManager.complete(eventId);
-
-        if (!delivered) {
-            notifyByFcm(eventId, NotificationType.TRADE_FAILED,
-                    "투자 처리 중 오류가 발생해 매수를 완료하지 못했어요. 결제 내역에서 확인해 주세요.");
         }
     }
 

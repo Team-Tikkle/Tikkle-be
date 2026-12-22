@@ -21,11 +21,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +38,7 @@ import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -111,6 +115,9 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
 
     @Autowired
     private DataSource dataSource;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     private User user;
     private Coin coin;
@@ -316,6 +323,73 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
     }
 
     @Test
+    @DisplayName("DB 연결이 잠시 모자라도 2차 인증을 기다리는 건을 실패로 기록하지 않는다")
+    void keepsWaitingWhenDatabaseConnectionsRunOut() throws Exception {
+        PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
+        UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_WAITING);
+
+        CompletableFuture<Void> release = holdAllConnections(Duration.ofSeconds(4));
+        try {
+            depositPollingProcessor.processEvent(event.getId());
+        } catch (RuntimeException e) {
+            // 스케줄러가 잡아 로그로 남기고 다음 주기에 다시 처리한다
+        }
+        release.get(10, TimeUnit.SECONDS);
+
+        assertStillPendingDeposit(event);
+    }
+
+    @Test
+    @DisplayName("체결된 매수를 기록하지 못하면 다음 주기에 다시 기록하고 보유 수량은 한 번만 더한다")
+    void recordsInvestmentOnceAfterRecordingFails() {
+        PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
+        UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_ACCEPTED);
+        UpbitMockServer.stubJson("POST", "/v1/orders", 201, ORDER_ACCEPTED);
+        UpbitMockServer.stubJson("POST", "/v1/orders", 400, DUPLICATED_IDENTIFIER);
+        UpbitMockServer.stubJson("GET", identifierPath(event), 200, ORDER_DONE_FILLED);
+        UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_DONE_FILLED);
+
+        processWhileStatusCannotBeSaved(event, PaymentStatus.INVESTED);
+        // 푸시는 커밋된 뒤에만 나가므로, 저장에 실패한 주기의 발송 요청은 실제로는 나가지 않는다
+        clearInvocations(pushNotificationService);
+        assertWaitingForOrderResult(event);
+
+        depositPollingProcessor.processEvent(event.getId());
+        assertInvested(event);
+        assertHeldQuantity("0.00007");
+    }
+
+    @Test
+    @DisplayName("재시도 기한이 지나도록 매수 결과를 기록하지 못하면 보유 수량을 남기지 않고 주문 내역을 확인하라고 알린다")
+    void closesAsUnconfirmedWhenRecordingKeepsFailingAfterOrder() {
+        PaymentEvent event = pendingDeposit(AFTER_RETRY_LIMIT);
+        UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_ACCEPTED);
+        stubOrderFilled();
+
+        processWhileStatusCannotBeSaved(event, PaymentStatus.INVESTED);
+
+        PaymentEvent saved = reload(event);
+        assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
+        assertThat(saved.getReason()).contains("매수 주문 결과를 확인하지 못해");
+        assertThat(portfolioRepository.findByUserIdAndMarket(user.getId(), MARKET)).isEmpty();
+        verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.TRADE_FAILED), contains("주문 내역을 확인"), eq(event.getId()));
+    }
+
+    @Test
+    @DisplayName("재시도 기한이 지나도록 입금 전 단계의 오류가 이어지면 입금 내역을 확인하라고 알린다")
+    void closesAsUnconfirmedWhenRecordingKeepsFailingBeforeDeposit() {
+        PaymentEvent event = pendingDeposit(AFTER_RETRY_LIMIT);
+        UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_WAITING);
+
+        processWhileStatusCannotBeSaved(event, PaymentStatus.PENDING_PURCHASE);
+
+        PaymentEvent saved = reload(event);
+        assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
+        assertThat(saved.getReason()).contains("입금 상태를 확인하지 못해");
+        verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.DEPOSIT_FAILED), contains("입금 내역을 확인"), eq(event.getId()));
+    }
+
+    @Test
     @DisplayName("업비트가 401을 주면 실패로 기록하고 키를 다시 연동하라고 알린다")
     void failsWithInvalidKey() {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
@@ -408,15 +482,16 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("예기치 못한 오류의 메시지가 길어도 실패 기록이 저장된다")
-    void storesFailureEvenWhenErrorMessageIsLong() {
+    @DisplayName("실패 사유가 컬럼 길이보다 길어도 실패 기록이 저장된다")
+    void storesFailureEvenWhenReasonIsLong() {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
 
-        depositPollingProcessor.handleGeneralError(event.getId(), "오류".repeat(150));
+        event.failInvestment("매수 실패: " + "사유".repeat(150));
+        paymentEventRepository.save(event);
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
-        assertThat(saved.getReason()).startsWith("매수 처리 중 예기치 못한 오류").hasSize(255);
+        assertThat(saved.getReason()).startsWith("매수 실패").hasSize(255);
     }
 
     @Test
@@ -457,6 +532,38 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
             Thread.sleep(20);
         }
         return maxActive;
+    }
+
+    /**
+     * 연결 풀의 연결을 모두 빌려 두었다가 정한 시간이 지나면 다른 스레드에서 돌려줍니다.
+     */
+    private CompletableFuture<Void> holdAllConnections(Duration duration) throws SQLException {
+        List<Connection> held = new ArrayList<>();
+        int poolSize = dataSource.unwrap(HikariDataSource.class).getMaximumPoolSize();
+        for (int i = 0; i < poolSize; i++) {
+            held.add(dataSource.getConnection());
+        }
+        return CompletableFuture.runAsync(() -> {
+            for (Connection connection : held) {
+                try {
+                    connection.close();
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }, CompletableFuture.delayedExecutor(duration.toMillis(), TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * 결제 건을 정한 상태로 바꾸는 UPDATE 만 실패하게 해 두고 한 주기를 처리합니다.
+     */
+    private void processWhileStatusCannotBeSaved(PaymentEvent event, PaymentStatus status) {
+        jdbcTemplate.execute("ALTER TABLE payment_events ADD CONSTRAINT reject_status CHECK (status <> '" + status + "')");
+        try {
+            depositPollingProcessor.processEvent(event.getId());
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE payment_events DROP CHECK reject_status");
+        }
     }
 
     private String identifierPath(PaymentEvent event) {

@@ -20,7 +20,7 @@ import java.util.Optional;
 
 /**
  * 사용자의 증권 계좌 정보를 이용하여 업비트 시장가 매수를 수행하는 서비스입니다.
- * 외부 트레이딩 호출과 포트폴리오 원장 동기화를 담당합니다.
+ * 주문 접수와 체결 확인을 담당하며, 결과를 원장에 기록하는 일은 호출부가 합니다.
  */
 @Slf4j
 @Service
@@ -33,7 +33,6 @@ public class UpbitTradeService {
 
     private final UpbitOrderClient upbitOrderClient;
     private final LinkedAccountRepository linkedAccountRepository;
-    private final UpbitPortfolioUpdater portfolioUpdater;
 
     /**
      * 트레이딩 체결 결과를 담는 레코드
@@ -42,7 +41,7 @@ public class UpbitTradeService {
 
     /**
      * 사용자의 업비트 계좌 정보를 조회한 뒤 지정된 코인(마켓)에 대해 시장가 매수를 수행합니다.
-     * 체결이 완료될 때까지 일정 횟수 폴링하며, 완료 후 사용자의 포트폴리오 원장을 업데이트합니다.
+     * 체결이 완료될 때까지 일정 횟수 폴링합니다. 보유 수량 반영은 결제 건 기록과 한 트랜잭션이어야 하므로 호출부가 합니다.
      *
      * <p>주문이 업비트에 접수된 뒤로는 어떤 실패가 나더라도 예외를 던지지 않고
      * {@code isPending=true}로 반환합니다. 예외를 던지면 이미 체결됐거나 체결될 주문의
@@ -78,7 +77,7 @@ public class UpbitTradeService {
 
         // 이 지점부터 주문은 업비트에 실재한다. uuid를 잃으면 코인이 유실되므로 예외를 밖으로 내보내지 않는다.
         try {
-            return awaitExecution(userId, market, uuid, accessKey, secretKey);
+            return awaitExecution(uuid, accessKey, secretKey);
         } catch (Exception e) {
             log.error("[UpbitTradeService] 주문 접수 후 체결 확인 실패, 비동기 추적으로 전환 - uuid: {}", uuid, e);
             return new TradeResult(null, null, uuid, true);
@@ -115,9 +114,9 @@ public class UpbitTradeService {
 
     /**
      * 접수된 주문의 체결을 최대 {@value #EXECUTION_POLL_ATTEMPTS}회 폴링하며 기다립니다.
-     * 시간 내에 체결이 확인되면 원장까지 반영하고, 확인되지 않으면 비동기 추적 대상으로 넘깁니다.
+     * 시간 내에 체결이 확인되면 체결 결과를, 확인되지 않으면 비동기 추적 대상임을 돌려줍니다.
      */
-    private TradeResult awaitExecution(Long userId, String market, String uuid, String accessKey, String secretKey) {
+    private TradeResult awaitExecution(String uuid, String accessKey, String secretKey) {
         BigDecimal totalVolume = BigDecimal.ZERO;
         BigDecimal totalFunds = BigDecimal.ZERO;
 
@@ -144,11 +143,7 @@ public class UpbitTradeService {
         }
 
         BigDecimal averagePrice = totalFunds.divide(totalVolume, 4, RoundingMode.HALF_UP);
-        TradeResult result = new TradeResult(averagePrice, totalVolume, uuid, false);
-
-        portfolioUpdater.updatePortfolio(userId, market, result);
-
-        return result;
+        return new TradeResult(averagePrice, totalVolume, uuid, false);
     }
 
     private void sleep() {
