@@ -113,9 +113,12 @@ public class UpbitDepositPollingProcessor {
                 }
 
                 self.handleTradeResult(eventId, result, targetMarket, coinName);
-            } else if ("REJECTED".equalsIgnoreCase(response.state()) || "CANCELED".equalsIgnoreCase(response.state())) {
-                log.warn("[UpbitDepositPollingProcessor] 입금 거절/취소 - eventId: {}, state: {}", eventId, response.state());
+            } else if ("REJECTED".equalsIgnoreCase(response.state())) {
+                log.warn("[UpbitDepositPollingProcessor] 입금 거절 - eventId: {}, state: {}", eventId, response.state());
                 self.handleDepositFailed(eventId);
+            } else if ("CANCELLED".equalsIgnoreCase(response.state())) {
+                log.warn("[UpbitDepositPollingProcessor] 입금 취소 - eventId: {}, state: {}", eventId, response.state());
+                self.handleDepositCancelled(eventId);
             } else if (expired) {
                 // 3. 입금이 도착하지 않은 채 210초가 지났을 때만 타임아웃 처리한다
                 log.warn("[UpbitDepositPollingProcessor] 입금 대기 타임아웃 - eventId: {}, state: {}", eventId, response.state());
@@ -232,13 +235,33 @@ public class UpbitDepositPollingProcessor {
         }
     }
 
+    /**
+     * 업비트에서 취소된 입금을 승인 대기로 되돌립니다.
+     * 취소된 입금은 원화가 움직이지 않으므로 다시 승인해도 이중 입금이 되지 않습니다.
+     */
+    @Transactional
+    public void handleDepositCancelled(Long eventId) {
+        PaymentEvent event = paymentEventRepository.findById(eventId).orElse(null);
+        if (event != null) {
+            event.revertToPendingPurchase("업비트 입금 취소(deposit state=CANCELLED). PENDING_PURCHASE로 복구");
+        }
+        // 앱에는 2차 인증 시간 초과와 같은 "다시 승인할 수 있음" 화면이 필요하므로 같은 이벤트로 알린다
+        boolean delivered = sseConnectionManager.send(eventId, "TIMEOUT", "업비트 입금이 취소됨. 결제 건은 PENDING_PURCHASE로 복구되어 재승인 가능");
+        sseConnectionManager.complete(eventId);
+
+        if (!delivered) {
+            notifyByFcm(eventId, NotificationType.DEPOSIT_FAILED,
+                    "업비트 입금이 취소되어 승인 대기 상태로 돌아갔어요. 출금된 금액은 없으며 다시 승인할 수 있어요.");
+        }
+    }
+
     @Transactional
     public void handleDepositFailed(Long eventId) {
         // SSE로 실제 전달됐으면(사용자가 화면 대기 중) FCM은 억제한다.
-        recordFailure(eventId, "업비트 입금 거절 또는 취소(deposit state=REJECTED|CANCELED)");
+        recordFailure(eventId, "업비트 입금 거절(deposit state=REJECTED)");
         Map<String, Object> failData = Map.of(
                 "status", "DEPOSIT_FAILED",
-                "message", "업비트 원화 입금이 거절 또는 취소됨. 출금된 원화 없음"
+                "message", "업비트 원화 입금이 거절됨. 출금된 원화 없음"
         );
         boolean delivered = sseConnectionManager.send(eventId, "DEPOSIT_FAILED", failData);
         sseConnectionManager.complete(eventId);

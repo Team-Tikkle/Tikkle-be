@@ -154,20 +154,19 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         assertThat(orderRequests.get(0).getBody().readUtf8()).contains("tikkle-" + event.getId()).contains(MARKET);
     }
 
-    @ParameterizedTest(name = "입금 상태 {0}")
-    @DisplayName("입금이 거절되거나 취소되면 실패로 기록하고 출금된 금액이 없다고 알린다")
-    @ValueSource(strings = {"REJECTED", "CANCELED"})
-    void failsWhenDepositIsRejected(String depositState) {
+    @Test
+    @DisplayName("입금이 거절되면 실패로 기록하고 출금된 금액이 없다고 알린다")
+    void failsWhenDepositIsRejected() {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, """
-                {"type": "deposit", "uuid": "deposit-uuid-1", "currency": "KRW", "state": "%s", "amount": "5500"}
-                """.formatted(depositState));
+                {"type": "deposit", "uuid": "deposit-uuid-1", "currency": "KRW", "state": "REJECTED", "amount": "5500"}
+                """);
 
         depositPollingProcessor.processEvent(event.getId());
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
-        assertThat(saved.getReason()).contains("입금 거절 또는 취소");
+        assertThat(saved.getReason()).contains("입금 거절");
         verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.DEPOSIT_FAILED), contains("출금된 금액은 없습니다"), eq(event.getId()));
         assertThat(requestsTo("POST", "/v1/orders")).isEmpty();
     }
@@ -389,6 +388,25 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.DEPOSIT_FAILED), contains("입금 내역을 확인"), eq(event.getId()));
     }
 
+    @ParameterizedTest(name = "입금 요청 뒤 {0}초")
+    @DisplayName("입금이 취소되면 타임아웃을 기다리지 않고 승인 대기로 되돌려 다시 승인할 수 있게 한다")
+    @ValueSource(ints = {60, 300})
+    void revertsWhenDepositIsCancelled(int elapsedSeconds) {
+        PaymentEvent event = pendingDeposit(Duration.ofSeconds(elapsedSeconds));
+        UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, """
+                {"type": "deposit", "uuid": "deposit-uuid-1", "currency": "KRW", "state": "CANCELLED", "amount": "5500"}
+                """);
+
+        depositPollingProcessor.processEvent(event.getId());
+
+        PaymentEvent saved = reload(event);
+        assertThat(saved.getStatus()).isEqualTo(PaymentStatus.PENDING_PURCHASE);
+        assertThat(saved.getDepositUuid()).isNull();
+        assertThat(saved.getReason()).contains("입금 취소");
+        verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.DEPOSIT_FAILED), contains("다시 승인"), eq(event.getId()));
+        assertThat(requestsTo("POST", "/v1/orders")).isEmpty();
+    }
+
     @Test
     @DisplayName("업비트가 401을 주면 실패로 기록하고 키를 다시 연동하라고 알린다")
     void failsWithInvalidKey() {
@@ -520,7 +538,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         assertSoftly(softly -> {
             softly.assertThat(usedByFailure).as("실패 기록이 쓴 DB 연결 수(테스트가 잠금에 쓴 연결 제외)").isEqualTo(1);
             softly.assertThat(saved.getStatus()).as("최종 상태").isEqualTo(PaymentStatus.FAILED);
-            softly.assertThat(saved.getReason()).as("실패 사유").contains("입금 거절 또는 취소");
+            softly.assertThat(saved.getReason()).as("실패 사유").contains("입금 거절");
         });
     }
 

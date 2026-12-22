@@ -316,13 +316,14 @@ coin_metadata             - 업비트 마켓 메타데이터 (매일 동기화, 
                             └── [유저 승인]
                                   └── 업비트 원화 입금 요청(2차 인증) ──> PENDING_DEPOSIT
                                         ├── [2차 인증 210초 초과] ──> PENDING_PURCHASE (복구, 재승인 가능)
-                                        ├── [입금 거절/취소] ────────> FAILED
+                                        ├── [입금 취소] ─────────────> PENDING_PURCHASE (복구, 재승인 가능)
+                                        ├── [입금 거절] ─────────────> FAILED
                                         └── [입금 완료 폴링] ──> 매수 주문 ──> PENDING_TRADE
                                               ├── [5초 내 체결] ─────> INVESTED
                                               ├── [체결 폴링] ───────> INVESTED
                                               └── [10분 미체결] ─────> 주문 취소 ──> FAILED
 ```
-> **복구 전이 주의:** 2차 인증 타임아웃(210초)은 실패가 아니라 `PENDING_PURCHASE`로 **되돌린다**
+> **복구 전이 주의:** 2차 인증 타임아웃(210초)과 업비트에서 취소된 입금은 실패가 아니라 `PENDING_PURCHASE`로 **되돌린다**
 > (`PaymentEvent.revertToPendingPurchase()` — `deposit_uuid`와 `deposit_requested_at`을 함께 `NULL`로 초기화).
 > 사용자가 다시 승인할 수 있으며, 이 건은 24시간 만료 규칙을 그대로 따른다.
 >
