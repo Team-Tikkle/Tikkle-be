@@ -293,7 +293,7 @@ SELECT * FROM device_tokens WHERE user_id = <userId>;
 
 **모든 케이스의 전제: 캐시가 비어 있는 상태에서 시작한다.**
 ```bash
-redis-cli DEL user:settings:<userId>
+redis-cli DEL user:settings:v2:<userId>
 ```
 
 | ID | 조건 (캐시 삭제 직후 실행) | 기대 결과 | 결과 | 확인일 | 비고 |
@@ -301,12 +301,12 @@ redis-cli DEL user:settings:<userId>
 | **SC-01** 🔁 | `PATCH /api/settings/kbank`(타겟 카드 변경) → **곧바로 결제 발생** | 잔돈 규칙이 정상 적용되어 `PENDING_PURCHASE`까지 진행. **`USER-005`가 발생하지 않음** | | | |
 | **SC-02** 🔁 | `PATCH /api/settings/spare-change-rules` → 곧바로 결제 | 새 규칙이 즉시 적용됨 | | | |
 | **SC-03** 🔁 | `PATCH /api/settings/investment`(ON→OFF, OFF→ON) → 곧바로 결제 | OFF면 `PAYMENT-011`로 즉시 차단 / ON이면 정상 진행 | | | |
-| **SC-04** 🆕 | 카드 **미등록** 사용자의 캐시 내용 확인 | `user:settings:{userId}` 해시에 카드 관련 필드가 **아예 들어가지 않음**(빈 값으로도 없음) | | | |
+| **SC-04** 🆕 | 카드 **미등록** 사용자의 캐시 내용 확인 | `user:settings:v2:{userId}` 해시에 카드 관련 필드가 **아예 들어가지 않음**(빈 값으로도 없음) | | | |
 | **SC-05** 🆕 | 설정 변경 직후 Redis 키 상태 | 변경 직후 키가 **삭제(무효화)** 되어 있고, 다음 조회 시 전체 필드가 채워진 채로 재생성됨 | | | |
 
 ```bash
 # SC-04 / SC-05 확인
-redis-cli HGETALL user:settings:<userId>
+redis-cli HGETALL user:settings:v2:<userId>
 ```
 
 > 기존 체크리스트의 E-09(투자 ON/OFF 즉시 반영)·E-10(규칙 변경 즉시 반영)은 이 섹션(SC-02/SC-03)으로 흡수했다.
@@ -422,7 +422,7 @@ SELECT * FROM device_tokens WHERE user_id = <userId>;
 | --- | --- |
 | 결제해도 **아무 알림 없음** | ① 앱 리스너 권한 ② 투자 ON? ③ 타겟카드 일치? ④ 잔돈≥5,100? → 서버 로그로 어느 필터에 걸렸는지 확인 |
 | 정상 결제인데 **제안 알림만 안 뜸** | 서버 응답의 `actionType`이 `PENDING_PURCHASE`인지 (P-05) |
-| 설정은 멀쩡한데 **`USER-005`로 실패** | **설정 캐시 오염 → §11**. `redis-cli HGETALL user:settings:<userId>`로 필드 누락 확인 |
+| 설정은 멀쩡한데 **`USER-005`로 실패** | **설정 캐시 오염 → §11**. `redis-cli HGETALL user:settings:v2:<userId>`로 필드 누락 확인 |
 | 제안 알림은 뜨는데 **탭해도 화면 안 열림** | 딥링크(AndroidManifest host) / getLaunchUrl |
 | 승인했는데 **2차 인증 안 옴** | 업비트 키 권한(입금 권한 포함), 2차 인증 수단 등록 |
 | 앱 복귀 시 **진행 중 화면이 안 뜸** | `GET /api/payments/in-progress` 응답 확인 → §7 |

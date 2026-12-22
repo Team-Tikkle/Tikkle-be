@@ -125,7 +125,7 @@ sequenceDiagram
 | 순서 | 검사 | 방법 | 실패 시 |
 | --- | --- | --- | --- |
 | 1 | **중복 결제 차단** | Redis `SETNX payment:tx:{transactionId}` (TTL 24h). 선점 실패 = 중복 (Redis 장애 시 건너뜀) | `PAYMENT-009` (409) |
-| 2 | **투자 비활성** | Redis 유저 설정 캐시(`user:settings:{userId}`)의 `isInvestmentEnabled` 확인 (미스 시 DB 폴백 후 re-warming, Redis 장애 시 DB 값만 사용) | `PAYMENT-011` (409) |
+| 2 | **투자 비활성** | Redis 유저 설정 캐시(`user:settings:v2:{userId}`)의 `isInvestmentEnabled` 확인 (미스 시 DB 폴백 후 re-warming, Redis 장애 시 DB 값만 사용) | `PAYMENT-011` (409) |
 | 3 | **타겟 카드 매칭** | 요청의 카드사+끝4자리가 등록된 타겟 카드와 일치해야 함 | `PAYMENT-008` (409) |
 
 **멱등 키(`payment:tx:{transactionId}`)를 남기는 경우와 지우는 경우**
