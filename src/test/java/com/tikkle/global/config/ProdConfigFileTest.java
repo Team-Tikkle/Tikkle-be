@@ -110,6 +110,15 @@ class ProdConfigFileTest {
     }
 
     @Test
+    @DisplayName("운영도 테스트와 같이 OSIV를 끄고, DB 연결은 3초(검사는 2초)까지 기다리며 60초 넘게 쥐면 경고한다")
+    void limitsDatabaseConnectionUsage() {
+        assertThat(prod.get("spring.jpa.open-in-view")).isEqualTo("false");
+        assertThat(prod.get("spring.datasource.hikari.connection-timeout")).isEqualTo("3000");
+        assertThat(prod.get("spring.datasource.hikari.validation-timeout")).isEqualTo("2000");
+        assertThat(prod.get("spring.datasource.hikari.leak-detection-threshold")).isEqualTo("60000");
+    }
+
+    @Test
     @DisplayName("운영 CORS는 앱(Capacitor)과 FE 로컬 개발 서버의 출처만 허용한다")
     void allowsOnlyAppAndFrontendDevOrigins() {
         assertThat(prod.get("app.cors.allowed-origins")).isEqualTo("http://localhost:5173,https://localhost");

@@ -8,12 +8,22 @@ server:
 spring:
   lifecycle:
     timeout-per-shutdown-phase: 40s
+  datasource:
+    hikari:
+      # 연결을 모두 쓰고 있을 때 기다리는 시간(ms). 정하지 않으면 30초이고, 앱은 10초에 연결을 끊는다
+      connection-timeout: 3000
+      # 연결을 빌려주기 전에 살아 있는지 검사하는 시간(ms). 위의 대기 시간보다 짧아야 한다. 정하지 않으면 5초다
+      validation-timeout: 2000
+      # 연결을 이 시간(ms)보다 오래 쥐고 있으면 어디서 빌렸는지 경고 로그를 남긴다
+      leak-detection-threshold: 60000
   data:
     redis:
       # Redis 가 응답하지 않을 때 요청이 오래 붙잡히지 않게 한다. 정하지 않으면 명령 60초, 연결 10초를 기다린다
       timeout: 1s
       connect-timeout: 1s
   jpa:
+    # 켜 두면(기본값) 요청이 응답을 다 보낼 때까지 DB 연결을 쥔다. 결제 진행 상황 구독은 최대 210초 열려 있다
+    open-in-view: false
     hibernate:
       # 스키마는 Flyway가 빈 컨테이너 DB에 V1부터 만든다. Hibernate는 엔티티와 대조만 한다(운영과 같다)
       ddl-auto: validate

@@ -159,7 +159,7 @@ class OrderApprovalRaceTest extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("승인이 업비트 응답을 기다리는 동안 결제 건의 행을 잠그지 않는다")
+    @DisplayName("승인이 업비트 응답을 기다리는 동안 결제 건의 행을 잠그지 않고 DB 연결도 쥐지 않는다")
     void approvalDoesNotLockRowWhileWaitingForUpbit() throws Exception {
         UpbitMockServer.enqueueJson(201, DEPOSIT_RESPONSE, UPBIT_DELAY);
         HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
@@ -174,8 +174,7 @@ class OrderApprovalRaceTest extends IntegrationTest {
         assertSoftly(softly -> {
             softly.assertThat(approved.getResponse().getStatus()).as("승인 응답").isEqualTo(200);
             softly.assertThat(locked).as("업비트를 기다리는 동안 결제 건 행이 잠겨 있음").isFalse();
-            // OSIV 가 켜져 있어 승인 요청은 응답이 끝날 때까지 연결 1개를 쥔다. OSIV 를 끄면 0 이 된다
-            softly.assertThat(maxActive).as("업비트를 기다리는 동안 사용 중인 DB 연결 수").isEqualTo(1);
+            softly.assertThat(maxActive).as("업비트를 기다리는 동안 사용 중인 DB 연결 수").isZero();
         });
     }
 
