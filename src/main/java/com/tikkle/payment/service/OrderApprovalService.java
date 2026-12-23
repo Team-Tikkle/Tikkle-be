@@ -171,38 +171,38 @@ public class OrderApprovalService {
         log.info("[OrderApprovalService] SSE 구독 시점 상태 스냅샷 발송 - eventId: {}, status: {}", eventId, event.getStatus());
 
         // data 형태는 기존 발송 지점과 동일하게 맞춘다. TIMEOUT/PROCESSING만 평문 문자열, 나머지는 JSON.
-        switch (event.getStatus()) {
-            case PENDING_DEPOSIT -> sseConnectionManager.send(eventId, "PROCESSING", "업비트 입금 2차 인증 대기 중");
-            case PENDING_PURCHASE -> sendFinal(eventId, "TIMEOUT",
-                    "진행 중인 승인 건이 없습니다. 결제 건은 PENDING_PURCHASE 상태로 재승인 가능");
-            case PENDING_TRADE -> sendFinal(eventId, "PENDING_TRADE", Map.of(
+        // 값을 돌려주는 switch 라서, 상태가 늘었는데 여기에 추가하지 않으면 컴파일되지 않는다
+        CurrentStatus current = switch (event.getStatus()) {
+            case PENDING_DEPOSIT -> new CurrentStatus("PROCESSING", "업비트 입금 2차 인증 대기 중", false);
+            case PENDING_PURCHASE -> new CurrentStatus("TIMEOUT",
+                    "진행 중인 승인 건이 없습니다. 결제 건은 PENDING_PURCHASE 상태로 재승인 가능", true);
+            case PENDING_TRADE -> new CurrentStatus("PENDING_TRADE", Map.of(
                     "status", "PENDING_TRADE",
-                    "message", "주문 접수됨. 체결 결과는 결제 내역 재조회 또는 푸시 알림으로 확인 필요"));
-            case INVESTED -> sendInvested(event);
-            case FAILED -> sendFinal(eventId, "FAILED", Map.of(
+                    "message", "주문 접수됨. 체결 결과는 결제 내역 재조회 또는 푸시 알림으로 확인 필요"), true);
+            case INVESTED -> new CurrentStatus("SUCCESS", investedData(event), true);
+            case FAILED -> new CurrentStatus("FAILED", Map.of(
                     "status", "FAILED",
-                    "message", "매수가 실패로 종료된 결제 건"));
-            case NOT_INVESTED -> sendFinal(eventId, "CLOSED", Map.of(
+                    "message", "매수가 실패로 종료된 결제 건"), true);
+            case NOT_INVESTED -> new CurrentStatus("CLOSED", Map.of(
                     "status", "CLOSED",
-                    "message", "투자가 진행되지 않고 종료된 결제 건"));
-        }
+                    "message", "투자가 진행되지 않고 종료된 결제 건"), true);
+        };
+
+        sseConnectionManager.send(eventId, current.name(), current.data());
+        if (current.isFinal()) sseConnectionManager.complete(eventId);
     }
 
-    private void sendFinal(Long eventId, String name, Object data) {
-        sseConnectionManager.send(eventId, name, data);
-        sseConnectionManager.complete(eventId);
-    }
+    // 구독 직후 보낼 SSE 이벤트. isFinal 이면 더 보낼 것이 없으므로 연결을 닫는다
+    private record CurrentStatus(String name, Object data, boolean isFinal) {}
 
-    private void sendInvested(PaymentEvent event) {
+    private static Map<String, Object> investedData(PaymentEvent event) {
         Map<String, Object> successData = new LinkedHashMap<>();
         successData.put("status", "SUCCESS");
         successData.put("message", "시장가 매수 체결 완료");
         successData.put("targetCoinName", event.getTargetCoin() != null ? event.getTargetCoin().getKoreanName() : "코인");
         successData.put("investedVolume", event.getInvestedVolume());
         successData.put("investedPrice", event.getInvestedPrice());
-
-        sseConnectionManager.send(event.getId(), "SUCCESS", successData);
-        sseConnectionManager.complete(event.getId());
+        return successData;
     }
 
     /**
