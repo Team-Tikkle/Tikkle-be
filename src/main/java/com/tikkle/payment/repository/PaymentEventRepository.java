@@ -75,15 +75,14 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
     @Query("SELECT MAX(p.createdAt) FROM PaymentEvent p WHERE p.userId = :userId")
     LocalDateTime findLatestCreatedAtByUserId(@Param("userId") Long userId);
 
-    @Query("SELECT SUM(p.amount) FROM PaymentEvent p WHERE p.userId = :userId AND p.createdAt >= :startDate AND p.createdAt <= :endDate")
-    Long sumAmountByUserIdAndCreatedAtBetween(@Param("userId") Long userId, @Param("startDate") LocalDateTime startDate, @Param("endDate") LocalDateTime endDate);
-
-    @Query("SELECT SUM(p.spareChange) FROM PaymentEvent p WHERE p.userId = :userId AND p.status IN :statuses AND p.createdAt >= :startDate AND p.createdAt <= :endDate")
-    Long sumSpareChangeByUserIdAndStatusesAndCreatedAtBetween(@Param("userId") Long userId, @Param("statuses") List<PaymentStatus> statuses, @Param("startDate") LocalDateTime startDate, @Param("endDate") LocalDateTime endDate);
-
-    @Query("SELECT p.category as category, SUM(p.amount) as amount FROM PaymentEvent p WHERE p.userId = :userId AND p.createdAt >= :startDate AND p.createdAt <= :endDate AND p.category IS NOT NULL GROUP BY p.category")
-    List<CategorySpendingProjection> findCategorySpendingByUserIdAndCreatedAtBetween(@Param("userId") Long userId, @Param("startDate") LocalDateTime startDate, @Param("endDate") LocalDateTime endDate);
-
+    // 대시보드의 월 집계 — 같은 기간을 합계마다 다시 읽지 않도록 카테고리별 한 줄에 모두 담는다. 금액이 큰 카테고리부터, 같으면 이름순
+    @Query("SELECT p.category AS category, SUM(p.amount) AS amount, " +
+            "SUM(CASE WHEN p.status = com.tikkle.payment.entity.enums.PaymentStatus.INVESTED THEN p.spareChange ELSE 0 END) AS investedChange, " +
+            "SUM(CASE WHEN p.status IN (com.tikkle.payment.entity.enums.PaymentStatus.NOT_INVESTED, com.tikkle.payment.entity.enums.PaymentStatus.FAILED) " +
+            "THEN p.spareChange ELSE 0 END) AS uninvestedChange " +
+            "FROM PaymentEvent p WHERE p.userId = :userId AND p.createdAt >= :startDate AND p.createdAt < :nextMonthStart " +
+            "GROUP BY p.category ORDER BY SUM(p.amount) DESC, p.category")
+    List<MonthlySpendingProjection> findMonthlySpending(@Param("userId") Long userId, @Param("startDate") LocalDateTime startDate, @Param("nextMonthStart") LocalDateTime nextMonthStart);
 
     @Query("SELECT p.targetCoin.market FROM PaymentEvent p WHERE p.userId = :userId AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.INVESTED ORDER BY p.createdAt DESC")
     List<String> findRecentPurchasedMarkets(@Param("userId") Long userId, Pageable pageable);
@@ -100,13 +99,13 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
     @EntityGraph(attributePaths = {"targetCoin"})
     @Query("SELECT p FROM PaymentEvent p " +
             "WHERE p.userId = :userId " +
-            "AND p.createdAt >= :startDate AND p.createdAt <= :endDate " +
+            "AND p.createdAt >= :startDate AND p.createdAt < :nextMonthStart " +
             "AND p.status IN :statuses " +
             "ORDER BY p.createdAt DESC, p.id DESC")
     Slice<PaymentEvent> findHistoryFeed(
             @Param("userId") Long userId,
             @Param("startDate") LocalDateTime startDate,
-            @Param("endDate") LocalDateTime endDate,
+            @Param("nextMonthStart") LocalDateTime nextMonthStart,
             @Param("statuses") List<PaymentStatus> statuses,
             Pageable pageable);
 }

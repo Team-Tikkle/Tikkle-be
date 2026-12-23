@@ -22,7 +22,7 @@ public record PaymentDashboardResponse(
         @Schema(description = "가장 최근 결제 감지 시각 (월 무관, 결제 이력 없으면 null). 리스너 유실을 사용자가 스스로 인지하게 하는 용도", example = "2026-07-20T14:32:11")
         LocalDateTime lastPaymentDetectedAt,
 
-        @Schema(description = "이번 달 카테고리별 결제 금액 목록")
+        @Schema(description = "이번 달 카테고리별 결제 금액 목록 (금액이 큰 순)")
         List<CategorySpending> categorySpending
 ) {
     @Schema(description = "카테고리별 결제 내역")

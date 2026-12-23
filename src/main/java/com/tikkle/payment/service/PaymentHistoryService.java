@@ -9,7 +9,7 @@ import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentCategory;
 import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.exception.PaymentEventNotFoundException;
-import com.tikkle.payment.repository.CategorySpendingProjection;
+import com.tikkle.payment.repository.MonthlySpendingProjection;
 import com.tikkle.payment.repository.PaymentEventRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,12 +19,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * 결제 내역 피드 및 대시보드 통계 비즈니스 로직을 처리하는 서비스입니다.
@@ -46,25 +44,21 @@ public class PaymentHistoryService {
     public PaymentDashboardResponse getDashboard(Long userId, String month) {
         YearMonth yearMonth = parseMonth(month);
         LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(LocalTime.MAX);
+        LocalDateTime nextMonthStart = yearMonth.plusMonths(1).atDay(1).atStartOfDay();
 
-        // 1. 전체 누적 대기 건수 카운트
+        // 1. 이 달의 합계. DB가 카테고리별로 더한 줄(최대 8개)을 받아 전체 합계를 낸다
+        List<MonthlySpendingProjection> monthlySpending = paymentEventRepository.findMonthlySpending(userId, startOfMonth, nextMonthStart);
+        long totalPayment = monthlySpending.stream().mapToLong(MonthlySpendingProjection::getAmount).sum();
+        long totalInvestedChange = monthlySpending.stream().mapToLong(MonthlySpendingProjection::getInvestedChange).sum();
+        long totalUninvested = monthlySpending.stream().mapToLong(MonthlySpendingProjection::getUninvestedChange).sum();
+
+        List<PaymentDashboardResponse.CategorySpending> categorySpending = monthlySpending.stream()
+                .filter(spending -> spending.getCategory() != null)
+                .map(spending -> new PaymentDashboardResponse.CategorySpending(spending.getCategory().name(), spending.getAmount()))
+                .toList();
+
+        // 2. 승인 대기 건수(월 무관)
         long pendingCount = paymentEventRepository.countByUserIdAndStatus(userId, PaymentStatus.PENDING_PURCHASE);
-
-        // 2. DB 집계 쿼리를 통한 통계 도출 (메모리 집계 최적화)
-        Long sumAmount = paymentEventRepository.sumAmountByUserIdAndCreatedAtBetween(userId, startOfMonth, endOfMonth);
-        long totalPayment = sumAmount != null ? sumAmount : 0L;
-
-        Long sumInvested = paymentEventRepository.sumSpareChangeByUserIdAndStatusesAndCreatedAtBetween(userId, List.of(PaymentStatus.INVESTED), startOfMonth, endOfMonth);
-        long totalInvestedChange = sumInvested != null ? sumInvested : 0L;
-
-        Long sumUninvested = paymentEventRepository.sumSpareChangeByUserIdAndStatusesAndCreatedAtBetween(userId, List.of(PaymentStatus.NOT_INVESTED, PaymentStatus.FAILED), startOfMonth, endOfMonth);
-        long totalUninvested = sumUninvested != null ? sumUninvested : 0L;
-
-        List<CategorySpendingProjection> categoryProjections = paymentEventRepository.findCategorySpendingByUserIdAndCreatedAtBetween(userId, startOfMonth, endOfMonth);
-        List<PaymentDashboardResponse.CategorySpending> categorySpending = categoryProjections.stream()
-                .map(p -> new PaymentDashboardResponse.CategorySpending(p.getCategory().name(), p.getAmount()))
-                .collect(Collectors.toList());
 
         // 3. 리스너 유실 가시화용 — 가장 최근 결제 감지 시각(월 무관)
         LocalDateTime lastPaymentDetectedAt = paymentEventRepository.findLatestCreatedAtByUserId(userId);
@@ -91,11 +85,11 @@ public class PaymentHistoryService {
     public Slice<PaymentHistoryResponse> getHistoryFeed(Long userId, String status, String month, Pageable pageable) {
         YearMonth yearMonth = parseMonth(month);
         LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(LocalTime.MAX);
+        LocalDateTime nextMonthStart = yearMonth.plusMonths(1).atDay(1).atStartOfDay();
 
         List<PaymentStatus> mappedStatuses = mapStatusFilter(status);
 
-        Slice<PaymentEvent> events = paymentEventRepository.findHistoryFeed(userId, startOfMonth, endOfMonth, mappedStatuses, pageable);
+        Slice<PaymentEvent> events = paymentEventRepository.findHistoryFeed(userId, startOfMonth, nextMonthStart, mappedStatuses, pageable);
 
         return events.map(PaymentHistoryResponse::from);
     }
