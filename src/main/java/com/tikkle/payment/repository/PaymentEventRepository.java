@@ -80,9 +80,9 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
             "SUM(CASE WHEN p.status = com.tikkle.payment.entity.enums.PaymentStatus.INVESTED THEN p.spareChange ELSE 0 END) AS investedChange, " +
             "SUM(CASE WHEN p.status IN (com.tikkle.payment.entity.enums.PaymentStatus.NOT_INVESTED, com.tikkle.payment.entity.enums.PaymentStatus.FAILED) " +
             "THEN p.spareChange ELSE 0 END) AS uninvestedChange " +
-            "FROM PaymentEvent p WHERE p.userId = :userId AND p.createdAt >= :startDate AND p.createdAt <= :endDate " +
+            "FROM PaymentEvent p WHERE p.userId = :userId AND p.createdAt >= :startDate AND p.createdAt < :nextMonthStart " +
             "GROUP BY p.category ORDER BY SUM(p.amount) DESC, p.category")
-    List<MonthlySpendingProjection> findMonthlySpending(@Param("userId") Long userId, @Param("startDate") LocalDateTime startDate, @Param("endDate") LocalDateTime endDate);
+    List<MonthlySpendingProjection> findMonthlySpending(@Param("userId") Long userId, @Param("startDate") LocalDateTime startDate, @Param("nextMonthStart") LocalDateTime nextMonthStart);
 
     @Query("SELECT p.targetCoin.market FROM PaymentEvent p WHERE p.userId = :userId AND p.status = com.tikkle.payment.entity.enums.PaymentStatus.INVESTED ORDER BY p.createdAt DESC")
     List<String> findRecentPurchasedMarkets(@Param("userId") Long userId, Pageable pageable);
@@ -99,13 +99,13 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
     @EntityGraph(attributePaths = {"targetCoin"})
     @Query("SELECT p FROM PaymentEvent p " +
             "WHERE p.userId = :userId " +
-            "AND p.createdAt >= :startDate AND p.createdAt <= :endDate " +
+            "AND p.createdAt >= :startDate AND p.createdAt < :nextMonthStart " +
             "AND p.status IN :statuses " +
             "ORDER BY p.createdAt DESC, p.id DESC")
     Slice<PaymentEvent> findHistoryFeed(
             @Param("userId") Long userId,
             @Param("startDate") LocalDateTime startDate,
-            @Param("endDate") LocalDateTime endDate,
+            @Param("nextMonthStart") LocalDateTime nextMonthStart,
             @Param("statuses") List<PaymentStatus> statuses,
             Pageable pageable);
 }

@@ -19,7 +19,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -45,10 +44,10 @@ public class PaymentHistoryService {
     public PaymentDashboardResponse getDashboard(Long userId, String month) {
         YearMonth yearMonth = parseMonth(month);
         LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(LocalTime.MAX);
+        LocalDateTime nextMonthStart = yearMonth.plusMonths(1).atDay(1).atStartOfDay();
 
         // 1. 이 달의 합계. DB가 카테고리별로 더한 줄(최대 8개)을 받아 전체 합계를 낸다
-        List<MonthlySpendingProjection> monthlySpending = paymentEventRepository.findMonthlySpending(userId, startOfMonth, endOfMonth);
+        List<MonthlySpendingProjection> monthlySpending = paymentEventRepository.findMonthlySpending(userId, startOfMonth, nextMonthStart);
         long totalPayment = monthlySpending.stream().mapToLong(MonthlySpendingProjection::getAmount).sum();
         long totalInvestedChange = monthlySpending.stream().mapToLong(MonthlySpendingProjection::getInvestedChange).sum();
         long totalUninvested = monthlySpending.stream().mapToLong(MonthlySpendingProjection::getUninvestedChange).sum();
@@ -86,11 +85,11 @@ public class PaymentHistoryService {
     public Slice<PaymentHistoryResponse> getHistoryFeed(Long userId, String status, String month, Pageable pageable) {
         YearMonth yearMonth = parseMonth(month);
         LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(LocalTime.MAX);
+        LocalDateTime nextMonthStart = yearMonth.plusMonths(1).atDay(1).atStartOfDay();
 
         List<PaymentStatus> mappedStatuses = mapStatusFilter(status);
 
-        Slice<PaymentEvent> events = paymentEventRepository.findHistoryFeed(userId, startOfMonth, endOfMonth, mappedStatuses, pageable);
+        Slice<PaymentEvent> events = paymentEventRepository.findHistoryFeed(userId, startOfMonth, nextMonthStart, mappedStatuses, pageable);
 
         return events.map(PaymentHistoryResponse::from);
     }

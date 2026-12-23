@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.LocalDateTime;
@@ -120,6 +121,19 @@ class PaymentDashboardTest extends IntegrationTest {
     }
 
     @Test
+    @DisplayName("다음 달 1일 0시 정각의 결제는 대시보드와 결제 내역에서 다음 달에만 나온다")
+    void countsMidnightPaymentOnlyInNextMonth() {
+        savePayment(owner, PaymentStatus.INVESTED, PaymentCategory.CAFE, 4_500, 500, LocalDateTime.of(2026, 12, 1, 0, 0));
+
+        assertSoftly(softly -> {
+            softly.assertThat(paymentHistoryService.getDashboard(owner.getId(), "2026-11").totalPayment()).as("11월 대시보드").isZero();
+            softly.assertThat(historyCount("2026-11")).as("11월 결제 내역").isZero();
+            softly.assertThat(paymentHistoryService.getDashboard(owner.getId(), "2026-12").totalPayment()).as("12월 대시보드").isEqualTo(4_500);
+            softly.assertThat(historyCount("2026-12")).as("12월 결제 내역").isEqualTo(1);
+        });
+    }
+
+    @Test
     @DisplayName("대시보드 요청 하나에 SQL을 네 번만 보낸다")
     void readsDashboardWithFourQueries() throws Exception {
         savePayment(owner, PaymentStatus.INVESTED, PaymentCategory.CAFE, 4_500, 500, IN_MONTH);
@@ -131,6 +145,10 @@ class PaymentDashboardTest extends IntegrationTest {
 
         assertThat(statistics.getPrepareStatementCount())
                 .as("인증이 읽는 사용자 1 + 월 집계 1 + 승인 대기 건수 1 + 마지막 결제 시각 1").isEqualTo(4);
+    }
+
+    private int historyCount(String month) {
+        return paymentHistoryService.getHistoryFeed(owner.getId(), "ALL", month, PageRequest.of(0, 10)).getNumberOfElements();
     }
 
     private void savePayment(User user, PaymentStatus status, PaymentCategory category, int amount, int spareChange, LocalDateTime createdAt) {
