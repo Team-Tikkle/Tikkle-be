@@ -55,12 +55,6 @@ public class LinkedAccount {
         this.twoFactorProvider = twoFactorProvider;
     }
 
-    public void updateUpbitCredentials(String upbitAccessKey, String upbitSecretKey, TwoFactorProvider twoFactorProvider) {
-        this.upbitAccessKey = upbitAccessKey;
-        this.upbitSecretKey = upbitSecretKey;
-        this.twoFactorProvider = twoFactorProvider;
-    }
-
     public void updateKbankInfo(String targetCardCompany, String targetCardLast4) {
         this.targetCardCompany = targetCardCompany;
         this.targetCardLast4 = targetCardLast4;
