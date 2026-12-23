@@ -215,8 +215,8 @@ stateDiagram-v2
 
     PENDING_DEPOSIT --> PENDING_TRADE : 입금 확인 → 매수 주문 접수<br>(5초 내 체결 미확인)
     PENDING_DEPOSIT --> INVESTED : 입금 확인 → 매수 주문 → 5초 내 체결
-    PENDING_DEPOSIT --> PENDING_PURCHASE : 2차 인증 타임아웃(210초)<br>→ 재승인 가능 상태로 복구
-    PENDING_DEPOSIT --> FAILED : 입금 거절/취소, 키 만료, 서버 오류<br>/ 810초간 입금 상태 확인 불가
+    PENDING_DEPOSIT --> PENDING_PURCHASE : 2차 인증 타임아웃(210초) / 입금 취소<br>→ 재승인 가능 상태로 복구
+    PENDING_DEPOSIT --> FAILED : 입금 거절, 키 만료, 주문 거절<br>/ 810초간 입금 상태나 매수 주문 결과 확인 불가
 
     PENDING_TRADE --> INVESTED : 체결 확인 (10초 폴링)<br>10분 뒤 취소한 주문의 부분 체결분 포함
     PENDING_TRADE --> FAILED : 10분 미체결 → 주문 취소<br>/ 체결 수량 0 / 키 만료<br>/ 20분간 주문 상태 확인 불가
@@ -232,7 +232,7 @@ stateDiagram-v2
 | --- | --- |
 | `NOT_INVESTED` | 투자 대상 제외 (잔돈 미달, 사용자 거절, 24시간 만료) |
 | `PENDING_PURCHASE` | 코인 추천 완료, 사용자 매수 승인 대기 중 |
-| `PENDING_DEPOSIT` | 승인 완료, 업비트 원화 입금(2차 인증) 대기 중 |
+| `PENDING_DEPOSIT` | 승인 완료, 업비트 원화 입금(2차 인증) 대기 중. 입금은 확인됐지만 매수 주문이 접수됐는지 아직 확인하지 못한 건도 여기에 머문다 (§10.2) |
 | `PENDING_TRADE` | 매수 주문 접수 완료, 체결 대기 중 (백그라운드 추적) |
 | `INVESTED` | 매수 체결 완료 — 최종 성공 |
 | `FAILED` | 입금/매수 실패 (사유는 `reason` 컬럼에 기록. 255자를 넘는 사유는 앞 255자만 저장한다) |
@@ -298,7 +298,7 @@ stateDiagram-v2
 - 앱 재진입(onResume) 시 호출해 화면을 복구하고, 반환된 `eventId`로 §8.3을 재구독하는 것이 표준 복구 절차다
 - 응답 필드: `eventId`, `status`(내부 상태 그대로), `merchant`, `amount`, `spareChange`, `targetCoinMarket`, `targetCoinName`, `expiresAt`, `createdAt`
 - `expiresAt`은 **현재 단계**의 마감 시각이다 (`PENDING_DEPOSIT` → 입금 요청 + 210초, `PENDING_TRADE` → 주문 접수 + 10분). 남은 시간 표시에 그대로 쓸 수 있다
-- 업비트 조회(입금 상태, 주문 상태)나 주문 취소가 계속 실패하면 `expiresAt`이 지난 뒤에도 최대 10분간 진행 중으로 남을 수 있다 (§10.1, §10.3). 이 경우 `expiresAt`은 과거 시각이다
+- 업비트 조회(입금 상태, 주문 상태)나 매수 주문·주문 취소가 계속 실패하면 `expiresAt`이 지난 뒤에도 최대 10분간 진행 중으로 남을 수 있다 (§10.1, §10.2, §10.3). 이 경우 `expiresAt`은 과거 시각이다
 - `PENDING_PURCHASE`(승인 대기)는 포함하지 않는다. 그건 진행 중인 건이 아니라 대기 목록이며 결제 피드가 담당한다
 
 ---
@@ -310,14 +310,14 @@ stateDiagram-v2
 | 이벤트 | 구분 | 상황 | FE 처리 (화면설명서 연계) |
 | --- | --- | --- | --- |
 | `CONNECTED` | 진행 | 연결 성공 직후 1회 (타임아웃 방지 더미) | 로딩 유지 |
-| `PROCESSING` | 진행 | 3초마다 — 2차 인증 대기 폴링 중 (업비트 입금 조회가 실패한 주기에는 보내지 않는다) | "2차 인증을 완료해 주세요" 화면 유지 (PAY-05) |
+| `PROCESSING` | 진행 | 3초마다 — 2차 인증 대기 폴링 중 (업비트 입금 조회가 실패했거나 매수 주문 결과를 확인하지 못한 주기에는 보내지 않는다) | "2차 인증을 완료해 주세요" 화면 유지 (PAY-05) |
 | `SUCCESS` | **최종** | 체결 완료 (즉시 체결 또는 지연 체결) | 매수 완료 화면 (PAY-06) |
 | `PENDING_TRADE` | **최종** | 주문 접수됐으나 5초 내 미체결 → 백그라운드 추적 전환 | "주문 접수 완료" 화면. 사용자를 붙잡지 말 것 — 체결 시 결제 내역에 반영됨 |
-| `DEPOSIT_FAILED` | **최종** | 입금 거절/취소 (케이뱅크 잔액 부족 등). **출금된 원화 없음** | 입금 실패 화면 |
-| `TRADE_FAILED` | **최종** | 매수 주문 접수 실패. **원화는 업비트 계좌에 잔류** — 반드시 고지 | 매수 실패 화면 + 원화 보관 안내 |
-| `TIMEOUT` | **최종** | 210초 내 2차 인증 미완료. **결제 건은 `PENDING_PURCHASE`로 복구되어 재승인 가능** | 시간 초과 안내 (§11.1 참고) |
+| `DEPOSIT_FAILED` | **최종** | 입금 거절 (케이뱅크 잔액 부족 등). **출금된 원화 없음** | 입금 실패 화면 |
+| `TRADE_FAILED` | **최종** | 업비트가 매수 주문을 거절(잔액 부족 등). **원화는 업비트 계좌에 잔류** — 반드시 고지 | 매수 실패 화면 + 원화 보관 안내 |
+| `TIMEOUT` | **최종** | 210초 내 2차 인증 미완료, 또는 업비트에서 입금이 취소됨. **결제 건은 `PENDING_PURCHASE`로 복구되어 재승인 가능** | 시간 초과 안내 (§11.1 참고) |
 | `UPBIT_INVALID_KEY` | **최종** | 진행 중 키 만료/권한 박탈 감지 → `FAILED` | 재연동 유도 → 업비트 계정 관리 화면 |
-| `FAILED` | **최종** | 그 외 예기치 못한 서버 오류, 또는 입금 상태(§10.1)나 매수 주문의 결과(§10.3)를 끝내 확인하지 못한 경우 → `FAILED`. 원화 위치를 단정하지 않는다 | 일반 실패 안내 |
+| `FAILED` | **최종** | 입금 상태(§10.1)나 매수 주문의 결과(§10.2, §10.3)를 끝내 확인하지 못한 경우 → `FAILED`. 서버 오류가 이어진 경우도 여기에 든다. 원화 위치를 단정하지 않는다 | 일반 실패 안내 |
 | `CLOSED` | **최종** | 재구독했으나 이미 `NOT_INVESTED`로 종료된 건 (거절·24시간 만료) | 진행 화면을 닫고 결제 내역으로 이동 |
 
 **구독 직후 상태 스냅샷**
@@ -327,7 +327,7 @@ stateDiagram-v2
 | 구독 시점의 내부 상태 | 발송 이벤트 | 연결 |
 | --- | --- | --- |
 | `PENDING_DEPOSIT` | `PROCESSING` | 유지 (이후 폴링이 계속 발송) |
-| `PENDING_PURCHASE` | `TIMEOUT` | 즉시 종료 — 승인 건이 없거나 210초 타임아웃으로 복구된 상태이므로 재승인 안내 |
+| `PENDING_PURCHASE` | `TIMEOUT` | 즉시 종료 — 승인 건이 없거나 210초 타임아웃·입금 취소로 복구된 상태이므로 재승인 안내 |
 | `PENDING_TRADE` | `PENDING_TRADE` | 즉시 종료 |
 | `INVESTED` | `SUCCESS` | 즉시 종료 |
 | `FAILED` | `FAILED` | 즉시 종료 |
@@ -360,11 +360,12 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | --- | --- | --- | --- |
 | `TRADE_SUCCESS` | `UpbitDepositPollingProcessor.handleTradeResult` (즉시 체결) | `SUCCESS` | **적용** |
 | `TRADE_FAILED` | `UpbitDepositPollingProcessor.handleTradeFailed` | `TRADE_FAILED` | **적용** |
-| `TRADE_FAILED` | `UpbitDepositPollingProcessor.handleGeneralError` | `FAILED` | **적용** |
 | `DEPOSIT_FAILED` | `UpbitDepositPollingProcessor.handleDepositFailed` | `DEPOSIT_FAILED` | **적용** |
 | `DEPOSIT_TIMEOUT` | `UpbitDepositPollingProcessor.handleTimeout` | `TIMEOUT` | **적용** |
+| `DEPOSIT_FAILED` | `UpbitDepositPollingProcessor.handleDepositCancelled` (입금 취소, 재승인 가능) | `TIMEOUT` | **적용** |
 | `UPBIT_INVALID_KEY` | `UpbitDepositPollingProcessor.handleInvalidKeyError` | `UPBIT_INVALID_KEY` | **적용** |
 | `DEPOSIT_FAILED` | `UpbitDepositPollingProcessor.handleUnconfirmed` (입금 상태 확인 불가) | `FAILED` | 미적용 — 일반 실패 화면에는 입금 내역을 확인하라는 안내가 없어 항상 발송 |
+| `TRADE_FAILED` | `UpbitDepositPollingProcessor.handleOrderUnconfirmed` (매수 주문 결과 확인 불가) | `FAILED` | 미적용 — 일반 실패 화면에는 주문 내역을 확인하라는 안내가 없어 항상 발송 |
 | `TRADE_SUCCESS` | `UpbitTradePollingProcessor.handleSettledOrder` (지연 체결) | `SUCCESS` | 미적용(지연 구간, 사실상 항상 끊김) |
 | `TRADE_FAILED` | `UpbitTradePollingProcessor.handleSettledOrder` (체결 수량 0 / targetCoin 누락) | `TRADE_FAILED` | 미적용 |
 | `TRADE_TIMEOUT` | `UpbitTradePollingProcessor.handleTimeout` | `TRADE_FAILED` | 미적용 |
@@ -397,20 +398,35 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | --- | --- |
 | 그 외 (대기 중) | SSE `PROCESSING` 발송 후 다음 주기 대기 |
 | `ACCEPTED` | 즉시 시장가 매수 실행 (§10.2). **210초가 지났더라도 입금이 도착했으면 매수한다** |
-| `REJECTED` / `CANCELED` | `FAILED` 마킹 + SSE `DEPOSIT_FAILED` + FCM `DEPOSIT_FAILED` (출금된 원화 없음) |
+| `REJECTED` | `FAILED` 마킹 + SSE `DEPOSIT_FAILED` + FCM `DEPOSIT_FAILED` (출금된 원화 없음) |
+| `CANCELLED` | 210초를 기다리지 않고 바로 **`PENDING_PURCHASE`로 복구**(재승인 가능) + SSE `TIMEOUT` + FCM `DEPOSIT_FAILED`(다시 승인할 수 있다고 안내). 취소된 입금은 원화가 움직이지 않아 재승인해도 이중 입금이 되지 않는다 |
 | **210초 경과 + 입금 미도착** | **`PENDING_PURCHASE`로 복구**(재승인 가능) + SSE `TIMEOUT` + FCM `DEPOSIT_TIMEOUT` |
 | 업비트 401/403 | `FAILED` + SSE `UPBIT_INVALID_KEY` + FCM `UPBIT_INVALID_KEY` |
 | 입금 상태 조회 실패 (5xx·429·타임아웃 등) | 상태를 바꾸지 않고 다음 주기에 다시 조회. SSE·FCM 없음. 210초가 지났어도 승인 대기로 되돌리지 않는다 |
 | **810초(210초 + 10분) 경과 + 여전히 조회 실패** | `FAILED`(사유: 입금 상태 확인 불가) + SSE `FAILED` + FCM `DEPOSIT_FAILED`(업비트에서 입금 내역을 확인하도록 안내, SSE 전달 여부와 무관하게 발송). 2차 인증을 마쳤는지 알 수 없으므로 **원화 위치를 단정하지 않는다** |
-| 그 외 예기치 못한 오류 | `FAILED` + SSE `FAILED` + FCM `TRADE_FAILED` |
+| 그 외 예기치 못한 오류 (DB 연결 부족 등) | 상태를 바꾸지 않고 다음 주기에 처음부터 다시 처리. 입금이나 매수가 이미 이뤄졌을 수 있어 실패로 확정하지 않는다 |
+| **810초 경과 + 예기치 못한 오류** | 입금을 확인하기 전이면 위의 입금 상태 확인 불가와 같고, 입금을 확인한 뒤면 매수 주문 결과 확인 불가(§10.2)로 종결한다 |
 
 ### 10.2 시장가 매수 — `UpbitTradeService`
 
 1. **수수료 역산**: 주문 금액 = 잔돈 ÷ 1.0005 (내림). 수수료(0.05%) 포함 총 출금액이 잔돈을 초과하지 않도록 보정
-2. **멱등 주문**: 주문 identifier로 `tikkle-{eventId}` 고정값을 사용. 요청 실패 시 identifier로 재조회해 실제 접수 여부를 확인한 뒤에만 실패로 확정 → 동일 결제 건이 업비트에 중복 주문되지 않음
+2. **멱등 주문**: 주문 identifier로 `tikkle-{eventId}` 고정값을 사용한다. 업비트는 계정 단위로 이미 쓴 identifier를 다시 받지 않으므로(400 `duplicated_identifier`), 같은 결제 건을 다시 요청해도 중복 주문되지 않는다. 요청이 실패하면 identifier로 주문을 조회해 아래처럼 처리한다
+
+   | 주문 요청 | identifier 조회 | 처리 |
+   | --- | --- | --- |
+   | 실패 (종류 무관) | 주문이 있음 | 그 주문을 이어서 추적 |
+   | 업비트가 거절 (잔액 부족, 최소 주문 금액 미달 등 4xx) | 주문이 없음 (404) | `FAILED` + SSE `TRADE_FAILED` + FCM `TRADE_FAILED`. 원화는 업비트 계좌에 잔류 |
+   | 업비트가 거절 | 조회 실패 | **결과를 모름** |
+   | 응답 없음·5xx·408·418·429, 식별자 중복(`duplicated_identifier`), 업비트 점검(403 `market_offline`) | 주문이 없음 (404) 또는 조회 실패 | **결과를 모름** |
+   | 401, 점검이 아닌 403 | (조회하지 않음) | `FAILED` + SSE `UPBIT_INVALID_KEY` + FCM `UPBIT_INVALID_KEY` |
+
+   - **결과를 모르면 실패로 확정하지 않는다.** 응답을 받지 못한 요청은 업비트가 아직 처리하는 중일 수 있어, 바로 뒤의 조회에 주문이 없어도 접수되지 않았다고 볼 수 없다. 이때 "원화는 업비트에 있다"고 끝내면 실제로 산 코인을 기록하지 못한다
+   - 결과를 모르는 건은 `PENDING_DEPOSIT`에 그대로 두고 다음 주기(3초)에 같은 identifier로 다시 요청한다. SSE·FCM은 보내지 않는다
+   - 입금 요청 뒤 810초가 지나도록 모르면 `FAILED`(사유: 매수 주문 결과 확인 불가) + SSE `FAILED` + FCM `TRADE_FAILED`(업비트 앱에서 주문 내역을 확인하도록 안내, SSE 전달 여부와 무관하게 발송)로 종결한다. **원화 위치를 단정하지 않는다**
 3. **퀵 체결 확인**: 0.5초 간격 × 최대 10회(약 5초) 주문 상태 폴링
    - 시장가 매수는 부분 체결 후 잔량이 `cancel` 되는 것이 정상 흐름이므로 **`done`과 `cancel` 모두 체결 확인 대상**이며, 개별 체결 내역(trades)의 수량·금액을 합산해 평균 단가를 계산한다
    - 체결 확인 → `INVESTED` + `PORTFOLIOS` 갱신 + SSE `SUCCESS` + FCM `TRADE_SUCCESS`(연결이 끊겨 있을 때) + 연결 종료
+   - `INVESTED`와 `PORTFOLIOS`는 **한 트랜잭션에서 저장한다**. 저장에 실패하면 둘 다 남지 않고, 다음 주기에 같은 주문을 identifier로 찾아 다시 저장하므로 보유 수량이 두 번 더해지지 않는다
    - 5초 내 미확인 → `PENDING_TRADE` 전이 + SSE `PENDING_TRADE` + 연결 종료 (이후는 §10.3)
 4. **주문 접수 후에는 예외를 밖으로 던지지 않는다.** uuid를 잃으면 사용자의 코인이 유실되므로, 체결 확인 중 오류가 나도 `PENDING_TRADE`로 전환해 스케줄러가 이어서 추적한다.
 
@@ -442,7 +458,7 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 
 | 스케줄러 | 주기 | 역할 |
 | --- | --- | --- |
-| `UpbitDepositPollingScheduler` | 3초 | `PENDING_DEPOSIT` 입금 확인 → 매수 실행 (조회 실패 시 810초까지 재시도) |
+| `UpbitDepositPollingScheduler` | 3초 | `PENDING_DEPOSIT` 입금 확인 → 매수 실행 (입금 상태나 매수 주문 결과를 모르면 810초까지 재시도) |
 | `UpbitTradePollingScheduler` | 10초 | `PENDING_TRADE` 체결 추적 (10분 미체결 시 주문 취소, 20분까지 확인 재시도) |
 | `PendingOrderExpirationScheduler` | 매시 정각 | 24시간 경과한 `PENDING_PURCHASE` → `NOT_INVESTED`. 승인이 진행 중이거나 그 사이 승인된 건은 건너뛰고, 실제로 바뀐 건에만 FCM `ORDER_EXPIRED` |
 | `AiPortfolioScheduler` | 02:00 / 14:00 KST | 성향 조합별 AI 추천 유니버스 생성 (DeepSeek) |
@@ -468,9 +484,11 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | --- | --- | --- | --- |
 | 승인 시 입금 요청 실패 | `PENDING_PURCHASE` 유지 | 케이뱅크 (이동 없음) | 재시도 유도 |
 | 2차 인증 210초 초과 | `PENDING_PURCHASE` 복구 | 케이뱅크 (이동 없음) | 재승인 가능 |
-| 입금 거절/취소 (`DEPOSIT_FAILED`) | `FAILED` | 케이뱅크 (이동 없음) | 계좌 잔액 확인 안내 |
+| 입금 거절 (`DEPOSIT_FAILED`) | `FAILED` | 케이뱅크 (이동 없음) | 계좌 잔액 확인 안내 |
+| 업비트에서 입금 취소 | `PENDING_PURCHASE` 복구 | 케이뱅크 (이동 없음) | 재승인 가능 |
 | 입금 상태 확인 불가 (810초간 조회 실패) | `FAILED` | **단정할 수 없음** — 2차 인증을 마쳤으면 업비트 계좌, 아니면 케이뱅크 (이동 없음) | 업비트에서 입금 내역 확인 안내 |
-| 매수 주문 접수 실패 (`TRADE_FAILED`) | `FAILED` | **업비트 계좌 잔류** | 업비트에서 직접 매수/출금 안내 **(필수 고지)** |
+| 업비트가 매수 주문을 거절 (`TRADE_FAILED`) | `FAILED` | **업비트 계좌 잔류** | 업비트에서 직접 매수/출금 안내 **(필수 고지)** |
+| 매수 주문 접수 여부 확인 불가 (입금 요청 뒤 810초까지) | `FAILED` | **단정할 수 없음** — 접수됐으면 코인으로, 아니면 업비트 계좌의 원화로 남아 있다 | 업비트 앱에서 주문 내역 확인 안내 |
 | 10분 미체결 → 주문 취소 | `FAILED` | **업비트 계좌 잔류** | 결제 내역에서 취소 확인 |
 | 체결 수량 0 | `FAILED` | **업비트 계좌 잔류** | 〃 |
 | 매수 주문 상태 확인 불가 (20분간 조회·취소 실패) | `FAILED` | **단정할 수 없음** — 체결됐으면 코인으로, 아니면 업비트 계좌의 원화나 미체결 주문으로 남아 있다 | 업비트 앱에서 주문 내역 확인 안내 |

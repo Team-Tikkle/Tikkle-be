@@ -72,6 +72,7 @@ public enum ErrorCode {
     UPBIT_ACCOUNT_INQUIRY_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "UPBIT-012", "업비트 자산 계좌 조회에 실패했습니다."),
     UPBIT_API_CALL_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "UPBIT-013", "업비트 서버와의 통신 중 오류가 발생했습니다."),
     UPBIT_ORDER_CANCEL_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "UPBIT-014", "업비트 주문 취소에 실패했습니다."),
+    UPBIT_ORDER_UNCONFIRMED(HttpStatus.INTERNAL_SERVER_ERROR, "UPBIT-015", "업비트 매수 주문의 접수 여부를 확인하지 못했습니다."),
 
     // 인사이트 (Insight)
     ARTICLE_NOT_FOUND(HttpStatus.NOT_FOUND, "INSIGHT-001", "초보자 글을 찾을 수 없습니다."),
