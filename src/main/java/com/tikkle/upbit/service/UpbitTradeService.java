@@ -2,6 +2,7 @@ package com.tikkle.upbit.service;
 
 import com.tikkle.upbit.client.UpbitOrderClient;
 import com.tikkle.upbit.dto.response.UpbitOrderResponse;
+import com.tikkle.upbit.dto.response.UpbitOrderResponse.UpbitTrade;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
 import com.tikkle.upbit.exception.UpbitOrderFailedException;
 import com.tikkle.upbit.exception.UpbitOrderInquiryFailedException;
@@ -37,7 +38,34 @@ public class UpbitTradeService {
     /**
      * 트레이딩 체결 결과를 담는 레코드
      */
-    public record TradeResult(BigDecimal executedPrice, BigDecimal executedVolume, String tradeUuid, boolean isPending) {}
+    public record TradeResult(BigDecimal executedPrice, BigDecimal executedVolume, String tradeUuid, boolean isPending) {
+        private static final int PRICE_SCALE = 4;
+
+        /**
+         * 접수됐지만 아직 체결을 확인하지 못한 주문입니다. 호출부가 이어서 추적해야 합니다.
+         */
+        public static TradeResult pending(String tradeUuid) {
+            return new TradeResult(null, null, tradeUuid, true);
+        }
+
+        /**
+         * 끝난 주문의 개별 체결을 합산해 수량과 가중 평균 단가를 구합니다. 체결된 수량이 없으면 비어 있습니다.
+         */
+        public static Optional<TradeResult> ofFills(String tradeUuid, List<UpbitTrade> trades) {
+            if (trades == null) return Optional.empty();
+
+            BigDecimal totalVolume = BigDecimal.ZERO;
+            BigDecimal totalFunds = BigDecimal.ZERO;
+            for (UpbitTrade trade : trades) {
+                totalVolume = totalVolume.add(trade.volume() != null ? new BigDecimal(trade.volume()) : BigDecimal.ZERO);
+                totalFunds = totalFunds.add(trade.funds() != null ? new BigDecimal(trade.funds()) : BigDecimal.ZERO);
+            }
+            if (totalVolume.signum() == 0) return Optional.empty();
+
+            BigDecimal averagePrice = totalFunds.divide(totalVolume, PRICE_SCALE, RoundingMode.HALF_UP);
+            return Optional.of(new TradeResult(averagePrice, totalVolume, tradeUuid, false));
+        }
+    }
 
     /**
      * 사용자의 업비트 계좌 정보를 조회한 뒤 지정된 코인(마켓)에 대해 시장가 매수를 수행합니다.
@@ -80,7 +108,7 @@ public class UpbitTradeService {
             return awaitExecution(uuid, accessKey, secretKey);
         } catch (Exception e) {
             log.error("[UpbitTradeService] 주문 접수 후 체결 확인 실패, 비동기 추적으로 전환 - uuid: {}", uuid, e);
-            return new TradeResult(null, null, uuid, true);
+            return TradeResult.pending(uuid);
         }
     }
 
@@ -117,33 +145,18 @@ public class UpbitTradeService {
      * 시간 내에 체결이 확인되면 체결 결과를, 확인되지 않으면 비동기 추적 대상임을 돌려줍니다.
      */
     private TradeResult awaitExecution(String uuid, String accessKey, String secretKey) {
-        BigDecimal totalVolume = BigDecimal.ZERO;
-        BigDecimal totalFunds = BigDecimal.ZERO;
-
         for (int i = 0; i < EXECUTION_POLL_ATTEMPTS; i++) {
             sleep();
 
-            UpbitOrderResponse orderDetails = upbitOrderClient.getOrderDetails(uuid, accessKey, secretKey);
-            List<UpbitOrderResponse.UpbitTrade> trades = orderDetails.trades();
-            String state = orderDetails.state();
+            UpbitOrderResponse order = upbitOrderClient.getOrderDetails(uuid, accessKey, secretKey);
+            if (!order.isClosed()) continue;
 
-            // 시장가 매수는 부분 체결 후 잔량이 cancel 되는 것이 정상 흐름이므로 done/cancel 모두 체결로 본다
-            if (trades != null && !trades.isEmpty() && ("done".equals(state) || "cancel".equals(state))) {
-                for (UpbitOrderResponse.UpbitTrade trade : trades) {
-                    totalVolume = totalVolume.add(new BigDecimal(trade.volume()));
-                    totalFunds = totalFunds.add(new BigDecimal(trade.funds()));
-                }
-                break;
-            }
+            Optional<TradeResult> filled = TradeResult.ofFills(uuid, order.trades());
+            if (filled.isPresent()) return filled.get();
         }
 
-        if (totalVolume.compareTo(BigDecimal.ZERO) == 0) {
-            log.info("[UpbitTradeService] 5초 내 체결 실패, 비동기 추적으로 전환 - uuid: {}", uuid);
-            return new TradeResult(null, null, uuid, true);
-        }
-
-        BigDecimal averagePrice = totalFunds.divide(totalVolume, 4, RoundingMode.HALF_UP);
-        return new TradeResult(averagePrice, totalVolume, uuid, false);
+        log.info("[UpbitTradeService] 5초 내 체결 실패, 비동기 추적으로 전환 - uuid: {}", uuid);
+        return TradeResult.pending(uuid);
     }
 
     private void sleep() {

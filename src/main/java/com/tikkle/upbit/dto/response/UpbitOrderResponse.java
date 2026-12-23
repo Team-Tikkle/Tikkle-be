@@ -12,6 +12,11 @@ public record UpbitOrderResponse(
     String market,
     @JsonProperty("trades") List<UpbitTrade> trades
 ) {
+    // 더 체결될 것이 없는 주문인지. 시장가 매수는 부분 체결 뒤 남은 금액이 cancel 되는 것이 정상 흐름이라 cancel 도 포함한다
+    public boolean isClosed() {
+        return "done".equals(state) || "cancel".equals(state);
+    }
+
     public record UpbitTrade(
         String market,
         String uuid,

@@ -6,6 +6,9 @@ import com.tikkle.notification.entity.enums.NotificationType;
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.repository.PaymentEventRepository;
+import com.tikkle.payment.repository.PollingTarget;
+import com.tikkle.payment.service.component.PurchaseEnding;
+import com.tikkle.payment.service.component.PurchaseResultHandler;
 import com.tikkle.payment.sse.SseConnectionManager;
 import com.tikkle.support.IntegrationTest;
 import com.tikkle.support.UpbitMockServer;
@@ -38,7 +41,6 @@ import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -103,6 +105,9 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
 
     @Autowired
     private UpbitDepositPollingProcessor depositPollingProcessor;
+
+    @Autowired
+    private PurchaseResultHandler purchaseResultHandler;
 
     @Autowired
     private PaymentEventRepository paymentEventRepository;
@@ -349,8 +354,6 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_DONE_FILLED);
 
         processWhileStatusCannotBeSaved(event, PaymentStatus.INVESTED);
-        // 푸시는 커밋된 뒤에만 나가므로, 저장에 실패한 주기의 발송 요청은 실제로는 나가지 않는다
-        clearInvocations(pushNotificationService);
         assertWaitingForOrderResult(event);
 
         poll();
@@ -516,6 +519,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
     @DisplayName("입금 거절을 실패로 기록하는 동안 DB 연결을 하나만 쓴다")
     void recordsDepositFailureWithOneConnection() throws Exception {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
+        PollingTarget target = paymentEventRepository.findPollingTargets(PaymentStatus.PENDING_DEPOSIT).get(0);
         HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
         int maxActive;
 
@@ -526,7 +530,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
                 statement.setLong(1, event.getId());
                 statement.executeQuery().close();
             }
-            CompletableFuture<Void> failure = CompletableFuture.runAsync(() -> depositPollingProcessor.handleDepositFailed(event.getId()));
+            CompletableFuture<Void> failure = CompletableFuture.runAsync(() -> purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_REJECTED));
             maxActive = maxActiveConnections(pool, Duration.ofSeconds(1));
             blocker.commit();
             blocker.setAutoCommit(true);
