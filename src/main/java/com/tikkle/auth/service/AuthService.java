@@ -31,11 +31,13 @@ import com.tikkle.auth.entity.enums.SmsPurpose;
 
 /**
  * 회원가입, 로그인, 로그아웃, 토큰 재발급 등 인증 관련 비즈니스 로직을 처리하는 서비스입니다.
+ *
+ * <p>트랜잭션은 DB에 쓰거나 여러 번 읽는 메서드에만 겁니다. 클래스에 걸면 Redis만 쓰는 토큰 재발급과
+ * 문자 발송을 기다리는 비밀번호 재설정 요청까지 DB 연결을 쥡니다.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
-@Transactional(readOnly = true)
 public class AuthService {
     private final JwtProvider jwtProvider;
     private final RefreshTokenRepository refreshTokenRepository;

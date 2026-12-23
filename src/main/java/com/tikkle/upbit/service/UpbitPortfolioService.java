@@ -12,7 +12,6 @@ import com.tikkle.user.repository.LinkedAccountRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -33,14 +32,21 @@ public class UpbitPortfolioService {
     private final LinkedAccountRepository linkedAccountRepository;
     private final CoinRepository coinRepository;
 
-    @Transactional(readOnly = true)
+    /**
+     * 사용자의 업비트 보유 자산을 조회합니다.
+     *
+     * <p>업비트 응답을 기다리는 동안 DB 연결을 쥐지 않도록 트랜잭션 없이 실행합니다. 앞뒤의 DB 조회는 각각 짧게 끝납니다.
+     *
+     * @param userId 조회할 사용자 ID
+     * @return 총 투자 원금과 보유 자산 목록
+     */
     public UpbitRealtimePortfolioResponse getRealtimePortfolio(Long userId) {
         log.info("[UpbitPortfolioService] 사용자 실시간 포트폴리오(업비트) 조회 시작 - userId: {}", userId);
 
         LinkedAccount linkedAccount = linkedAccountRepository.findByUserId(userId)
                 .orElseThrow(LinkedAccountNotFoundException::new);
 
-        // 키의 만료/권한 회수는 아래 업비트 호출이 401을 반환하며 UpbitInvalidKeyException으로 전파된다.
+        // 키가 만료됐거나 권한이 회수됐으면 아래 업비트 호출에서 UpbitInvalidKeyException 이 발생해 그대로 전파된다
         String token = UpbitAuthUtil.generateToken(
                 linkedAccount.getUpbitAccessKey(),
                 linkedAccount.getUpbitSecretKey()
