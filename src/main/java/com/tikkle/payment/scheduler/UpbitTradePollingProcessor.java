@@ -1,9 +1,11 @@
 package com.tikkle.payment.scheduler;
 
+import com.tikkle.global.util.AES256Converter;
 import com.tikkle.notification.entity.enums.NotificationType;
 import com.tikkle.notification.service.PushNotificationService;
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.repository.PaymentEventRepository;
+import com.tikkle.payment.repository.PollingTarget;
 import com.tikkle.payment.sse.SseConnectionManager;
 import com.tikkle.upbit.client.UpbitOrderClient;
 import com.tikkle.upbit.dto.response.UpbitOrderResponse;
@@ -12,8 +14,6 @@ import com.tikkle.upbit.service.UpbitTradeService.TradeResult;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
 import com.tikkle.upbit.exception.UpbitOrderCancelFailedException;
 import com.tikkle.upbit.exception.UpbitOrderInquiryFailedException;
-import com.tikkle.user.entity.LinkedAccount;
-import com.tikkle.user.repository.LinkedAccountRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,11 +44,11 @@ public class UpbitTradePollingProcessor {
     private UpbitTradePollingProcessor self;
 
     private final PaymentEventRepository paymentEventRepository;
-    private final LinkedAccountRepository linkedAccountRepository;
     private final UpbitOrderClient upbitOrderClient;
     private final UpbitPortfolioUpdater portfolioUpdater;
     private final SseConnectionManager sseConnectionManager;
     private final PushNotificationService pushNotificationService;
+    private final AES256Converter aes256Converter;
 
     /**
      * 개별 이벤트에 대해 업비트 API를 호출하고 결과를 처리합니다.
@@ -58,33 +58,33 @@ public class UpbitTradePollingProcessor {
      * 타임아웃이 지난 뒤에 발견한 주문도 이미 체결됐으면 체결로 반영합니다.
      * 조회나 취소가 실패하면 주문의 실제 상태를 알 수 없으므로 실패로 확정하지 않고 다음 주기에 다시 시도합니다.
      * 타임아웃 뒤 10분이 더 지나도록 확인되지 않으면 확인 불가로 종결합니다.
+     *
+     * @param target 주기를 시작할 때 읽어 둔 결제 건
      */
-    public void processEvent(Long eventId) {
-        EventInfo info = self.getEventInfo(eventId);
-        if (info == null) return;
-
-        if (info.account() == null) {
-            log.warn("[UpbitTradePollingProcessor] LinkedAccount가 존재하지 않습니다 - eventId: {}, userId: {}", eventId, info.userId());
+    public void process(PollingTarget target) {
+        Long eventId = target.eventId();
+        if (!target.hasUpbitKey()) {
+            log.warn("[UpbitTradePollingProcessor] LinkedAccount가 존재하지 않습니다 - eventId: {}, userId: {}", eventId, target.userId());
             return;
         }
 
-        String accessKey = info.account().getUpbitAccessKey();
-        String secretKey = info.account().getUpbitSecretKey();
+        String accessKey = aes256Converter.convertToEntityAttribute(target.encryptedAccessKey());
+        String secretKey = aes256Converter.convertToEntityAttribute(target.encryptedSecretKey());
 
-        LocalDateTime baseTime = info.tradeRequestedAt() != null ? info.tradeRequestedAt() : info.createdAt();
+        LocalDateTime baseTime = target.tradeRequestedAt() != null ? target.tradeRequestedAt() : target.createdAt();
         LocalDateTime now = LocalDateTime.now();
         boolean timedOut = baseTime.plusMinutes(TIMEOUT_MINUTES).isBefore(now);
         boolean retryExpired = baseTime.plusMinutes(TIMEOUT_MINUTES + RETRY_GRACE_MINUTES).isBefore(now);
 
         try {
             // 1. 주문 상태 조회 (트랜잭션 없음)
-            log.info("[UpbitTradePollingProcessor] 업비트 주문 상태 조회 API 폴링 시작 - eventId: {}, tradeUuid: {}", eventId, info.tradeUuid());
-            UpbitOrderResponse orderDetails = upbitOrderClient.getOrderDetails(info.tradeUuid(), accessKey, secretKey);
+            log.info("[UpbitTradePollingProcessor] 업비트 주문 상태 조회 API 폴링 시작 - eventId: {}, tradeUuid: {}", eventId, target.tradeUuid());
+            UpbitOrderResponse orderDetails = upbitOrderClient.getOrderDetails(target.tradeUuid(), accessKey, secretKey);
             log.info("[UpbitTradePollingProcessor] 업비트 주문 상태 조회 API 응답 수신 - eventId: {}, state: {}", eventId, orderDetails.state());
 
             // 2. 시장가 매수는 부분 체결 후 잔량이 cancel 되는 것이 정상 흐름이므로 done/cancel 모두 체결 확인 대상이다
             if (isClosed(orderDetails)) {
-                self.handleSettledOrder(eventId, info, orderDetails, orderDetails.state());
+                self.handleSettledOrder(eventId, target, orderDetails, orderDetails.state());
                 return;
             }
 
@@ -92,10 +92,10 @@ public class UpbitTradePollingProcessor {
             if (!timedOut) return;
 
             // 4. 체결되지 않은 채 타임아웃이 지났으면 주문을 취소하고, 그 사이 체결된 분량이 있는지 다시 조회한다
-            log.warn("[UpbitTradePollingProcessor] 매수 대기 타임아웃(10분), 주문 취소 요청 - eventId: {}, uuid: {}", eventId, info.tradeUuid());
-            upbitOrderClient.cancelOrder(info.tradeUuid(), accessKey, secretKey);
+            log.warn("[UpbitTradePollingProcessor] 매수 대기 타임아웃(10분), 주문 취소 요청 - eventId: {}, uuid: {}", eventId, target.tradeUuid());
+            upbitOrderClient.cancelOrder(target.tradeUuid(), accessKey, secretKey);
 
-            UpbitOrderResponse cancelledOrder = upbitOrderClient.getOrderDetails(info.tradeUuid(), accessKey, secretKey);
+            UpbitOrderResponse cancelledOrder = upbitOrderClient.getOrderDetails(target.tradeUuid(), accessKey, secretKey);
             if (!isClosed(cancelledOrder)) {
                 log.info("[UpbitTradePollingProcessor] 주문 취소가 아직 반영되지 않음 - eventId: {}, state: {}", eventId, cancelledOrder.state());
                 if (retryExpired) self.handleUnconfirmed(eventId);
@@ -103,7 +103,7 @@ public class UpbitTradePollingProcessor {
             }
 
             if (hasFilledVolume(cancelledOrder)) {
-                self.handleSettledOrder(eventId, info, cancelledOrder, cancelledOrder.state());
+                self.handleSettledOrder(eventId, target, cancelledOrder, cancelledOrder.state());
             } else {
                 self.handleTimeout(eventId);
             }
@@ -124,31 +124,6 @@ public class UpbitTradePollingProcessor {
         if (order.trades() == null) return false;
         return order.trades().stream()
                 .anyMatch(trade -> trade.volume() != null && new BigDecimal(trade.volume()).signum() > 0);
-    }
-
-    @Transactional(readOnly = true)
-    public EventInfo getEventInfo(Long eventId) {
-        PaymentEvent event = paymentEventRepository.findById(eventId).orElse(null);
-        if (event == null) return null;
-
-        LinkedAccount account = linkedAccountRepository.findByUserId(event.getUserId()).orElse(null);
-
-        String targetMarket = null;
-        String coinName = null;
-        if (event.getTargetCoin() != null) {
-            targetMarket = event.getTargetCoin().getMarket();
-            coinName = event.getTargetCoin().getKoreanName();
-        }
-
-        return new EventInfo(
-            event.getUserId(),
-            event.getTradeUuid(),
-            event.getTradeRequestedAt(),
-            event.getCreatedAt(),
-            account,
-            targetMarket,
-            coinName
-        );
     }
 
     @Transactional
@@ -200,14 +175,14 @@ public class UpbitTradePollingProcessor {
      * cancel 이어도 부분 체결분이 있으면 코인이 실제로 매수된 것이므로 반드시 원장에 반영해야 합니다.
      */
     @Transactional
-    public void handleSettledOrder(Long eventId, EventInfo info, UpbitOrderResponse orderDetails, String state) {
+    public void handleSettledOrder(Long eventId, PollingTarget target, UpbitOrderResponse orderDetails, String state) {
         PaymentEvent event = paymentEventRepository.findById(eventId).orElse(null);
         if (event == null) return;
 
-        if (info.targetMarket() == null || info.coinName() == null) {
+        if (target.market() == null || target.coinName() == null) {
             log.error("[UpbitTradePollingProcessor] targetCoin 정보 누락 - eventId: {}", eventId);
             event.failInvestment("targetCoin 정보 누락으로 체결 반영 불가");
-            notifyTradeFailed(eventId, info.userId(), "매수 처리에 실패했어요. 입금된 원화는 업비트 계좌에 있습니다.");
+            notifyTradeFailed(eventId, target.userId(), "매수 처리에 실패했어요. 입금된 원화는 업비트 계좌에 있습니다.");
             return;
         }
 
@@ -226,22 +201,22 @@ public class UpbitTradePollingProcessor {
         if (totalVolume.compareTo(BigDecimal.ZERO) == 0) {
             log.warn("[UpbitTradePollingProcessor] 주문 종료(state={}) 이나 체결 수량 0 - eventId: {}", state, eventId);
             event.failInvestment("주문 state=" + state + " 이나 체결 수량 0. 입금된 원화는 업비트 계좌에 잔류");
-            notifyTradeFailed(eventId, info.userId(), "매수가 체결되지 않았어요. 입금된 원화는 업비트 계좌에 있습니다.");
+            notifyTradeFailed(eventId, target.userId(), "매수가 체결되지 않았어요. 입금된 원화는 업비트 계좌에 있습니다.");
             return;
         }
 
-        log.info("[UpbitTradePollingProcessor] 지연 매수 체결 완료 처리 시작 - eventId: {}, state: {}, uuid: {}", eventId, state, info.tradeUuid());
+        log.info("[UpbitTradePollingProcessor] 지연 매수 체결 완료 처리 시작 - eventId: {}, state: {}, uuid: {}", eventId, state, target.tradeUuid());
 
         BigDecimal averagePrice = totalFunds.divide(totalVolume, 4, RoundingMode.HALF_UP);
-        TradeResult result = new TradeResult(averagePrice, totalVolume, info.tradeUuid(), false);
+        TradeResult result = new TradeResult(averagePrice, totalVolume, target.tradeUuid(), false);
 
-        portfolioUpdater.updatePortfolio(info.userId(), info.targetMarket(), result);
+        portfolioUpdater.updatePortfolio(target.userId(), target.market(), result);
         event.completeInvestment(totalVolume, averagePrice);
 
         Map<String, Object> successData = Map.of(
                 "status", "SUCCESS",
                 "message", "지연 체결 완료(state=" + state + ")",
-                "targetCoinName", info.coinName(),
+                "targetCoinName", target.coinName(),
                 "investedVolume", result.executedVolume(),
                 "investedPrice", result.executedPrice()
         );
@@ -250,8 +225,8 @@ public class UpbitTradePollingProcessor {
 
         // 지연 체결 구간은 SSE가 이미 끊겨 있으므로 FCM으로 체결 완료를 통보한다.
         String successBody = String.format("%s %s개를 매수했어요.",
-                info.coinName(), totalVolume.stripTrailingZeros().toPlainString());
-        pushNotificationService.send(info.userId(), NotificationType.TRADE_SUCCESS, successBody, eventId);
+                target.coinName(), totalVolume.stripTrailingZeros().toPlainString());
+        pushNotificationService.send(target.userId(), NotificationType.TRADE_SUCCESS, successBody, eventId);
     }
 
     /**
@@ -287,14 +262,4 @@ public class UpbitTradePollingProcessor {
                     "투자를 계속하려면 업비트 API 키를 다시 연동해 주세요.", eventId);
         }
     }
-
-    public record EventInfo(
-        Long userId,
-        String tradeUuid,
-        LocalDateTime tradeRequestedAt,
-        LocalDateTime createdAt,
-        LinkedAccount account,
-        String targetMarket,
-        String coinName
-    ) {}
 }

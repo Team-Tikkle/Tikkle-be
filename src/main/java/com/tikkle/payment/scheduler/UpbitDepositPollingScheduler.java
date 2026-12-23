@@ -1,8 +1,8 @@
 package com.tikkle.payment.scheduler;
 
-import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.repository.PaymentEventRepository;
+import com.tikkle.payment.repository.PollingTarget;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,13 +24,13 @@ public class UpbitDepositPollingScheduler {
     @Scheduled(fixedDelay = 3000)
     public void pollDepositStatus() {
         // 트랜잭션 없이 조회
-        List<PaymentEvent> pendingEvents = paymentEventRepository.findByStatus(PaymentStatus.PENDING_DEPOSIT);
+        List<PollingTarget> targets = paymentEventRepository.findPollingTargets(PaymentStatus.PENDING_DEPOSIT);
 
-        for (PaymentEvent event : pendingEvents) {
+        for (PollingTarget target : targets) {
             try {
-                depositPollingProcessor.processEvent(event.getId());
+                depositPollingProcessor.process(target);
             } catch (Exception e) {
-                log.error("[UpbitDepositPollingScheduler] 폴링루프 개별 이벤트 처리 중 예외 - eventId: {}", event.getId(), e);
+                log.error("[UpbitDepositPollingScheduler] 폴링루프 개별 이벤트 처리 중 예외 - eventId: {}", target.eventId(), e);
             }
         }
         // 한 바퀴를 끝까지 돌았을 때만 기록한다. 원장을 읽지 못하면 여기까지 오지 않는다
