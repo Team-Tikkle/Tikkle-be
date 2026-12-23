@@ -8,7 +8,10 @@ import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.repository.PaymentEventRepository;
 import com.tikkle.payment.service.PaymentHistoryService;
 import com.tikkle.support.IntegrationTest;
+import com.tikkle.support.QueryStatistics;
 import com.tikkle.user.entity.User;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,6 +24,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.SoftAssertions.assertSoftly;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 결제 대시보드가 이 달의 합계와 승인 대기 건수, 마지막 결제 시각을 맞게 집계하는지 확인합니다.
@@ -37,6 +42,9 @@ class PaymentDashboardTest extends IntegrationTest {
 
     @Autowired
     private PaymentEventRepository paymentEventRepository;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -74,7 +82,7 @@ class PaymentDashboardTest extends IntegrationTest {
             softly.assertThat(dashboard.totalUninvested()).as("투자되지 않은 잔돈").isEqualTo(1_100);
             softly.assertThat(dashboard.pendingCount()).as("승인 대기 건수(모든 달)").isEqualTo(2);
             softly.assertThat(dashboard.lastPaymentDetectedAt()).as("마지막 결제 시각(모든 달)").isEqualTo(AFTER_MONTH);
-            softly.assertThat(dashboard.categorySpending()).as("카테고리별 소비").containsExactlyInAnyOrder(
+            softly.assertThat(dashboard.categorySpending()).as("카테고리별 소비(금액이 큰 순)").containsExactly(
                     new CategorySpending("MART", 31_000),
                     new CategorySpending("FOOD", 20_400),
                     new CategorySpending("CAFE", 8_300),
@@ -98,6 +106,31 @@ class PaymentDashboardTest extends IntegrationTest {
         PaymentDashboardResponse dashboard = paymentHistoryService.getDashboard(owner.getId(), MONTH);
 
         assertThat(dashboard).isEqualTo(new PaymentDashboardResponse(0, 0, 0, 0, null, List.of()));
+    }
+
+    @Test
+    @DisplayName("금액이 같은 카테고리는 이름순으로 돌려준다")
+    void ordersCategoriesOfSameAmountByName() {
+        savePayment(owner, PaymentStatus.INVESTED, PaymentCategory.SHOPPING, 5_000, 500, IN_MONTH);
+        savePayment(owner, PaymentStatus.INVESTED, PaymentCategory.TRAFFIC, 9_000, 500, IN_MONTH);
+        savePayment(owner, PaymentStatus.INVESTED, PaymentCategory.CAFE, 5_000, 500, IN_MONTH);
+
+        assertThat(paymentHistoryService.getDashboard(owner.getId(), MONTH).categorySpending())
+                .extracting(CategorySpending::category).containsExactly("TRAFFIC", "CAFE", "SHOPPING");
+    }
+
+    @Test
+    @DisplayName("대시보드 요청 하나에 SQL을 네 번만 보낸다")
+    void readsDashboardWithFourQueries() throws Exception {
+        savePayment(owner, PaymentStatus.INVESTED, PaymentCategory.CAFE, 4_500, 500, IN_MONTH);
+
+        Statistics statistics = QueryStatistics.of(entityManagerFactory, () -> mockMvc.perform(get("/api/payments/dashboard")
+                        .param("month", MONTH)
+                        .header("Authorization", testData.bearerToken(owner.getId())))
+                .andExpect(status().isOk()));
+
+        assertThat(statistics.getPrepareStatementCount())
+                .as("인증이 읽는 사용자 1 + 월 집계 1 + 승인 대기 건수 1 + 마지막 결제 시각 1").isEqualTo(4);
     }
 
     private void savePayment(User user, PaymentStatus status, PaymentCategory category, int amount, int spareChange, LocalDateTime createdAt) {
