@@ -1,8 +1,8 @@
 package com.tikkle.payment.scheduler;
 
-import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.repository.PaymentEventRepository;
+import com.tikkle.payment.repository.PollingTarget;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -26,13 +26,13 @@ public class UpbitTradePollingScheduler {
     @Scheduled(fixedDelay = 10000)
     public void pollTradeStatus() {
         // 읽기 전용으로 상태만 가져오므로, 트랜잭션 없이 List 조회
-        List<PaymentEvent> pendingEvents = paymentEventRepository.findByStatus(PaymentStatus.PENDING_TRADE);
+        List<PollingTarget> targets = paymentEventRepository.findPollingTargets(PaymentStatus.PENDING_TRADE);
 
-        for (PaymentEvent event : pendingEvents) {
+        for (PollingTarget target : targets) {
             try {
-                tradePollingProcessor.processEvent(event.getId());
+                tradePollingProcessor.process(target);
             } catch (Exception e) {
-                log.error("[UpbitTradePollingScheduler] 폴링 중 예외 발생 - eventId: {}", event.getId(), e);
+                log.error("[UpbitTradePollingScheduler] 폴링 중 예외 발생 - eventId: {}", target.eventId(), e);
             }
         }
         // 한 바퀴를 끝까지 돌았을 때만 기록한다. 원장을 읽지 못하면 여기까지 오지 않는다

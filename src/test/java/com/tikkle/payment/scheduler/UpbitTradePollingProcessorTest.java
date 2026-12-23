@@ -103,7 +103,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingTrade(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_DONE_FILLED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertInvested(event, "0.00007", "75000000");
         assertThat(cancelRequestCount()).isZero();
@@ -115,7 +115,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingTrade(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_WAIT_UNFILLED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingTrade(event);
         assertThat(cancelRequestCount()).isZero();
@@ -127,7 +127,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingTrade(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", ORDER_PATH, 500, SERVER_ERROR);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingTrade(event);
         assertThat(cancelRequestCount()).isZero();
@@ -139,7 +139,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingTrade(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_CANCEL_UNFILLED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -155,7 +155,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_DONE_FILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 400, CANCEL_REJECTED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertInvested(event, "0.00007", "75000000");
         assertThat(cancelRequestCount()).isZero();
@@ -169,7 +169,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_CANCEL_PARTIALLY_FILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 200, CANCEL_ACCEPTED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertInvested(event, "0.00004", "75000000");
         assertThat(UpbitMockServer.receivedRequests()).extracting(RecordedRequest::getMethod)
@@ -184,7 +184,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_CANCEL_UNFILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 200, CANCEL_ACCEPTED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -200,7 +200,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_WAIT_UNFILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 500, SERVER_ERROR);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingTrade(event);
     }
@@ -212,7 +212,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_WAIT_UNFILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 200, CANCEL_ACCEPTED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingTrade(event);
     }
@@ -224,7 +224,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 500, SERVER_ERROR);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 200, CANCEL_ACCEPTED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingTrade(event);
         assertThat(cancelRequestCount()).isZero();
@@ -236,7 +236,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingTrade(AFTER_RETRY_LIMIT);
         UpbitMockServer.stubJson("GET", ORDER_PATH, 500, SERVER_ERROR);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertClosedAsUnconfirmed(event);
         assertThat(cancelRequestCount()).isZero();
@@ -249,7 +249,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_WAIT_UNFILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 500, SERVER_ERROR);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertClosedAsUnconfirmed(event);
     }
@@ -261,7 +261,7 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_WAIT_UNFILLED);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 200, CANCEL_ACCEPTED);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         assertClosedAsUnconfirmed(event);
     }
@@ -274,12 +274,19 @@ class UpbitTradePollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 401, INVALID_KEY);
         UpbitMockServer.stubJson("DELETE", ORDER_PATH, 401, INVALID_KEY);
 
-        tradePollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
         assertThat(saved.getReason()).contains("401");
         verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.UPBIT_INVALID_KEY), anyString(), eq(event.getId()));
+    }
+
+    /**
+     * 운영과 같은 경로로 폴러를 한 주기 돌립니다. 스프링 컨텍스트의 스케줄러는 가짜라 직접 만들어 씁니다.
+     */
+    private void poll() {
+        new UpbitTradePollingScheduler(paymentEventRepository, tradePollingProcessor, pollerHeartbeat).pollTradeStatus();
     }
 
     private PaymentEvent pendingTrade(Duration elapsed) {

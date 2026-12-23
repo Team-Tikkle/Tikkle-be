@@ -24,7 +24,14 @@ public interface PaymentEventRepository extends JpaRepository<PaymentEvent, Long
     @Query("DELETE FROM PaymentEvent p WHERE p.userId = :userId")
     void deleteAllByUserId(@Param("userId") Long userId);
 
-    List<PaymentEvent> findByStatus(PaymentStatus status);
+    // 폴러가 한 주기에 처리할 건을 계좌·코인과 함께 한 번에 읽는다. 계좌나 코인이 없는 건도 빠지지 않는다.
+    // 업비트 키는 암호문 그대로 읽는다(cast). 엔티티 필드로 읽으면 복호화할 수 없는 키 하나 때문에 목록 전체를 읽지 못한다
+    @Query("SELECT new com.tikkle.payment.repository.PollingTarget(p.id, p.status, p.userId, p.spareChange, p.createdAt, " +
+            "p.depositUuid, p.depositRequestedAt, p.tradeUuid, p.tradeRequestedAt, c.market, c.koreanName, " +
+            "CAST(a.upbitAccessKey AS String), CAST(a.upbitSecretKey AS String)) " +
+            "FROM PaymentEvent p LEFT JOIN p.targetCoin c LEFT JOIN LinkedAccount a ON a.user.id = p.userId " +
+            "WHERE p.status = :status ORDER BY p.id")
+    List<PollingTarget> findPollingTargets(@Param("status") PaymentStatus status);
 
     List<PaymentEvent> findByStatusAndCreatedAtBefore(PaymentStatus status, LocalDateTime dateTime);
 

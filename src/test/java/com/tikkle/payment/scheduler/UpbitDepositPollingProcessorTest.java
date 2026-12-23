@@ -6,6 +6,9 @@ import com.tikkle.notification.entity.enums.NotificationType;
 import com.tikkle.payment.entity.PaymentEvent;
 import com.tikkle.payment.entity.enums.PaymentStatus;
 import com.tikkle.payment.repository.PaymentEventRepository;
+import com.tikkle.payment.repository.PollingTarget;
+import com.tikkle.payment.service.component.PurchaseEnding;
+import com.tikkle.payment.service.component.PurchaseResultHandler;
 import com.tikkle.payment.sse.SseConnectionManager;
 import com.tikkle.support.IntegrationTest;
 import com.tikkle.support.UpbitMockServer;
@@ -38,7 +41,6 @@ import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -105,6 +107,9 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
     private UpbitDepositPollingProcessor depositPollingProcessor;
 
     @Autowired
+    private PurchaseResultHandler purchaseResultHandler;
+
+    @Autowired
     private PaymentEventRepository paymentEventRepository;
 
     @Autowired
@@ -146,7 +151,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_ACCEPTED);
         stubOrderFilled();
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertInvested(event);
         List<RecordedRequest> orderRequests = requestsTo("POST", "/v1/orders");
@@ -162,7 +167,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
                 {"type": "deposit", "uuid": "deposit-uuid-1", "currency": "KRW", "state": "REJECTED", "amount": "5500"}
                 """);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -177,7 +182,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_WAITING);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingDeposit(event);
     }
@@ -188,7 +193,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingDeposit(AFTER_TIMEOUT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_WAITING);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.PENDING_PURCHASE);
@@ -204,7 +209,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("POST", "/v1/orders", 400, INSUFFICIENT_FUNDS);
         UpbitMockServer.stubJson("GET", identifierPath(event), 404, ORDER_NOT_FOUND);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -221,14 +226,14 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.enqueueJson(201, ORDER_ACCEPTED, SLOWER_THAN_READ_TIMEOUT);
         UpbitMockServer.enqueueJson(200, ORDER_ACCEPTED, SLOWER_THAN_READ_TIMEOUT);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertWaitingForOrderResult(event);
 
         UpbitMockServer.stubJson("POST", "/v1/orders", 400, DUPLICATED_IDENTIFIER);
         UpbitMockServer.stubJson("GET", identifierPath(event), 200, ORDER_ACCEPTED);
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_DONE_FILLED);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertInvested(event);
         assertHeldQuantity("0.00007");
     }
@@ -243,10 +248,10 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", identifierPath(event), 404, ORDER_NOT_FOUND);
         stubOrderFilled();
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertWaitingForOrderResult(event);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertInvested(event);
         assertThat(requestsTo("POST", "/v1/orders"))
                 .hasSize(2)
@@ -261,7 +266,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("POST", "/v1/orders", 400, INSUFFICIENT_FUNDS);
         UpbitMockServer.stubJson("GET", identifierPath(event), 500, SERVER_ERROR);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertWaitingForOrderResult(event);
     }
@@ -274,7 +279,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("POST", "/v1/orders", 400, DUPLICATED_IDENTIFIER);
         UpbitMockServer.stubJson("GET", identifierPath(event), 404, ORDER_NOT_FOUND);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertWaitingForOrderResult(event);
     }
@@ -287,7 +292,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("POST", "/v1/orders", 500, SERVER_ERROR);
         UpbitMockServer.stubJson("GET", identifierPath(event), 500, SERVER_ERROR);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -303,7 +308,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("POST", "/v1/orders", 403, MARKET_OFFLINE);
         UpbitMockServer.stubJson("GET", identifierPath(event), 404, ORDER_NOT_FOUND);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertWaitingForOrderResult(event);
     }
@@ -315,7 +320,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_ACCEPTED);
         UpbitMockServer.stubJson("POST", "/v1/orders", 403, OUT_OF_SCOPE);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertThat(reload(event).getStatus()).isEqualTo(PaymentStatus.FAILED);
         verify(pushNotificationService).send(eq(user.getId()), eq(NotificationType.UPBIT_INVALID_KEY), anyString(), eq(event.getId()));
@@ -329,7 +334,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
 
         CompletableFuture<Void> release = holdAllConnections(Duration.ofSeconds(4));
         try {
-            depositPollingProcessor.processEvent(event.getId());
+            poll();
         } catch (RuntimeException e) {
             // 스케줄러가 잡아 로그로 남기고 다음 주기에 다시 처리한다
         }
@@ -349,11 +354,9 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", ORDER_PATH, 200, ORDER_DONE_FILLED);
 
         processWhileStatusCannotBeSaved(event, PaymentStatus.INVESTED);
-        // 푸시는 커밋된 뒤에만 나가므로, 저장에 실패한 주기의 발송 요청은 실제로는 나가지 않는다
-        clearInvocations(pushNotificationService);
         assertWaitingForOrderResult(event);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertInvested(event);
         assertHeldQuantity("0.00007");
     }
@@ -397,7 +400,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
                 {"type": "deposit", "uuid": "deposit-uuid-1", "currency": "KRW", "state": "CANCELLED", "amount": "5500"}
                 """);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.PENDING_PURCHASE);
@@ -413,7 +416,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 401, INVALID_KEY);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -428,7 +431,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, status, status == 429 ? TOO_MANY_REQUESTS : SERVER_ERROR);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingDeposit(event);
     }
@@ -439,7 +442,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingDeposit(AFTER_TIMEOUT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 500, SERVER_ERROR);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingDeposit(event);
     }
@@ -452,10 +455,10 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_ACCEPTED);
         stubOrderFilled();
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertStillPendingDeposit(event);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
         assertInvested(event);
     }
 
@@ -465,7 +468,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         PaymentEvent event = pendingDeposit(AFTER_RETRY_LIMIT);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 500, SERVER_ERROR);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         PaymentEvent saved = reload(event);
         assertThat(saved.getStatus()).isEqualTo(PaymentStatus.FAILED);
@@ -481,7 +484,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         leaveClosedConnection(event);
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_WAITING);
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertStillPendingDeposit(event);
     }
@@ -494,7 +497,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
         UpbitMockServer.stubJson("GET", DEPOSIT_PATH, 200, DEPOSIT_ACCEPTED);
         stubOrderFilled();
 
-        depositPollingProcessor.processEvent(event.getId());
+        poll();
 
         assertInvested(event);
     }
@@ -516,6 +519,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
     @DisplayName("입금 거절을 실패로 기록하는 동안 DB 연결을 하나만 쓴다")
     void recordsDepositFailureWithOneConnection() throws Exception {
         PaymentEvent event = pendingDeposit(BEFORE_TIMEOUT);
+        PollingTarget target = paymentEventRepository.findPollingTargets(PaymentStatus.PENDING_DEPOSIT).get(0);
         HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
         int maxActive;
 
@@ -526,7 +530,7 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
                 statement.setLong(1, event.getId());
                 statement.executeQuery().close();
             }
-            CompletableFuture<Void> failure = CompletableFuture.runAsync(() -> depositPollingProcessor.handleDepositFailed(event.getId()));
+            CompletableFuture<Void> failure = CompletableFuture.runAsync(() -> purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_REJECTED));
             maxActive = maxActiveConnections(pool, Duration.ofSeconds(1));
             blocker.commit();
             blocker.setAutoCommit(true);
@@ -578,10 +582,17 @@ class UpbitDepositPollingProcessorTest extends IntegrationTest {
     private void processWhileStatusCannotBeSaved(PaymentEvent event, PaymentStatus status) {
         jdbcTemplate.execute("ALTER TABLE payment_events ADD CONSTRAINT reject_status CHECK (status <> '" + status + "')");
         try {
-            depositPollingProcessor.processEvent(event.getId());
+            poll();
         } finally {
             jdbcTemplate.execute("ALTER TABLE payment_events DROP CHECK reject_status");
         }
+    }
+
+    /**
+     * 운영과 같은 경로로 폴러를 한 주기 돌립니다. 스프링 컨텍스트의 스케줄러는 가짜라 직접 만들어 씁니다.
+     */
+    private void poll() {
+        new UpbitDepositPollingScheduler(paymentEventRepository, depositPollingProcessor, pollerHeartbeat).pollDepositStatus();
     }
 
     private String identifierPath(PaymentEvent event) {

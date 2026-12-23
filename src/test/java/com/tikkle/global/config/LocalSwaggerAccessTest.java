@@ -5,6 +5,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.ActiveProfiles;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -24,5 +26,15 @@ class LocalSwaggerAccessTest extends IntegrationTest {
                 .andExpect(jsonPath("$.info.contact.email").value("support@tikkle.xyz"));
         mockMvc.perform(get("/swagger-ui/index.html"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("결제 API 문서가 실제 동작대로 입금 요청, 진행 상황 구독, 중복·카드 불일치 409를 안내한다")
+    void paymentDocsMatchActualBehavior() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(jsonPath("$.paths['/api/payments/{eventId}/approve'].post.description").value(containsString("업비트에 원화 입금을 요청")))
+                .andExpect(jsonPath("$.paths['/api/payments/{eventId}/stream'].get.description").value(containsString("SSE")))
+                .andExpect(jsonPath("$.paths['/api/payments'].post.responses['409'].description").value(containsString("타겟 카드 불일치")))
+                .andExpect(jsonPath("$.paths['/api/payments'].post.responses['200'].description").value(not(containsString("중복"))));
     }
 }

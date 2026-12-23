@@ -82,7 +82,8 @@ public class SseConnectionManager {
     public boolean send(Long eventId, String name, Object data) {
         SseEmitter emitter = emitters.get(eventId);
         if (emitter == null) {
-            log.warn("[SseConnectionManager] 활성화된 SSE 커넥션이 없습니다 - eventId: {}", eventId);
+            // 2차 인증을 하러 앱을 떠난 동안에는 연결이 없는 것이 정상이고, 폴러가 주기마다 여기를 지난다
+            log.debug("[SseConnectionManager] 활성화된 SSE 커넥션이 없습니다 - eventId: {}", eventId);
             return false;
         }
 

@@ -356,30 +356,32 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 
 **승인 이후 결제 건이 끝나는 경로는 아래가 전부이고, 모든 경로가 FCM 대상이다.** 어느 하나라도 빠지면 사용자는 결과를 통보받지 못한 채 방치된다.
 
-| `NotificationType` | 발송 지점(코드) | 대응 SSE 이벤트 | SSE 억제 |
+두 폴러는 판정만 하고, 기록과 알림은 `PurchaseResultHandler` 한 곳에서 한다. 체결되지 못하고 끝나는 경우의 상태·사유·SSE·FCM은 `PurchaseEnding` 표에 모여 있다. 순서는 항상 **지금 상태 확인 → 기록 → 커밋 → SSE → (필요하면) FCM**이다. 기록에 실패하면 SSE도 FCM도 보내지 않고, 주기를 시작할 때 읽은 상태에서 그 사이 바뀐 건은 덮어쓰지도 알리지도 않는다.
+
+| `NotificationType` | 발송 지점 (`PurchaseEnding`) | 대응 SSE 이벤트 | SSE 억제 |
 | --- | --- | --- | --- |
-| `TRADE_SUCCESS` | `UpbitDepositPollingProcessor.handleTradeResult` (즉시 체결) | `SUCCESS` | **적용** |
-| `TRADE_FAILED` | `UpbitDepositPollingProcessor.handleTradeFailed` | `TRADE_FAILED` | **적용** |
-| `DEPOSIT_FAILED` | `UpbitDepositPollingProcessor.handleDepositFailed` | `DEPOSIT_FAILED` | **적용** |
-| `DEPOSIT_TIMEOUT` | `UpbitDepositPollingProcessor.handleTimeout` | `TIMEOUT` | **적용** |
-| `DEPOSIT_FAILED` | `UpbitDepositPollingProcessor.handleDepositCancelled` (입금 취소, 재승인 가능) | `TIMEOUT` | **적용** |
-| `UPBIT_INVALID_KEY` | `UpbitDepositPollingProcessor.handleInvalidKeyError` | `UPBIT_INVALID_KEY` | **적용** |
-| `DEPOSIT_FAILED` | `UpbitDepositPollingProcessor.handleUnconfirmed` (입금 상태 확인 불가) | `FAILED` | 미적용 — 일반 실패 화면에는 입금 내역을 확인하라는 안내가 없어 항상 발송 |
-| `TRADE_FAILED` | `UpbitDepositPollingProcessor.handleOrderUnconfirmed` (매수 주문 결과 확인 불가) | `FAILED` | 미적용 — 일반 실패 화면에는 주문 내역을 확인하라는 안내가 없어 항상 발송 |
-| `TRADE_SUCCESS` | `UpbitTradePollingProcessor.handleSettledOrder` (지연 체결) | `SUCCESS` | 미적용(지연 구간, 사실상 항상 끊김) |
-| `TRADE_FAILED` | `UpbitTradePollingProcessor.handleSettledOrder` (체결 수량 0 / targetCoin 누락) | `TRADE_FAILED` | 미적용 |
-| `TRADE_TIMEOUT` | `UpbitTradePollingProcessor.handleTimeout` | `TRADE_FAILED` | 미적용 |
-| `TRADE_FAILED` | `UpbitTradePollingProcessor.handleUnconfirmed` (주문 상태 확인 불가) | `FAILED` | 미적용 |
-| `UPBIT_INVALID_KEY` | `UpbitTradePollingProcessor.handleInvalidKeyError` | `UPBIT_INVALID_KEY` | 미적용 |
+| `TRADE_SUCCESS` | 입금 폴러, 즉시 체결 (`PurchaseResultHandler.complete`) | `SUCCESS` | **적용** |
+| `TRADE_FAILED` | 입금 폴러, 매수 주문 거절 (`ORDER_REJECTED`) | `TRADE_FAILED` | **적용** |
+| `DEPOSIT_FAILED` | 입금 폴러, 입금 거절 (`DEPOSIT_REJECTED`) | `DEPOSIT_FAILED` | **적용** |
+| `DEPOSIT_TIMEOUT` | 입금 폴러, 2차 인증 시간 초과 (`DEPOSIT_TIMEOUT`) | `TIMEOUT` | **적용** |
+| `DEPOSIT_FAILED` | 입금 폴러, 입금 취소 (`DEPOSIT_CANCELLED`, 재승인 가능) | `TIMEOUT` | **적용** |
+| `UPBIT_INVALID_KEY` | 입금 폴러, 키 만료·권한 없음 (`INVALID_KEY`) | `UPBIT_INVALID_KEY` | **적용** |
+| `DEPOSIT_FAILED` | 입금 폴러, 입금 상태 확인 불가 (`DEPOSIT_UNCONFIRMED`) | `FAILED` | 미적용 — 일반 실패 화면에는 입금 내역을 확인하라는 안내가 없어 항상 발송 |
+| `TRADE_FAILED` | 입금 폴러, 매수 주문 결과 확인 불가 (`ORDER_UNCONFIRMED`) | `FAILED` | 미적용 — 일반 실패 화면에는 주문 내역을 확인하라는 안내가 없어 항상 발송 |
+| `TRADE_SUCCESS` | 체결 폴러, 지연 체결 (`PurchaseResultHandler.complete`) | `SUCCESS` | 미적용(지연 구간, 사실상 항상 끊김) |
+| `TRADE_FAILED` | 체결 폴러, 체결 수량 0 (`ORDER_NOT_FILLED`) / 코인 정보 누락 (`COIN_MISSING`) | `TRADE_FAILED` | 미적용 |
+| `TRADE_TIMEOUT` | 체결 폴러, 10분 미체결 취소 (`ORDER_TIMEOUT`) | `TRADE_FAILED` | 미적용 |
+| `TRADE_FAILED` | 체결 폴러, 주문 상태 확인 불가 (`EXECUTION_UNCONFIRMED`) | `FAILED` | 미적용 |
+| `UPBIT_INVALID_KEY` | 체결 폴러, 키 만료·권한 없음 (`INVALID_KEY`) | `UPBIT_INVALID_KEY` | 미적용 |
 | `ORDER_EXPIRED` | `PendingOrderExpirationScheduler.expireOldPendingOrders` | (없음) | 미적용 |
 
 - **억제 규칙**: SSE **발송에 실제로 성공했으면** 동일 이벤트의 FCM은 보내지 않는다. `SseConnectionManager.send()`의 **반환값**으로 판정한다.
-- **발송 실패는 예외로 전파하지 않는다.** `send()`는 끊긴 연결(`IOException`)뿐 아니라 이미 완료된 연결(`IllegalStateException`)로의 발송도 `false`로 돌려주고 그 연결을 맵에서 지운다. 연결이 닫힌 뒤 맵에서 지우는 콜백은 비동기로 돌아 닫힌 연결이 잠시 남을 수 있는데, 이때 예외가 호출부로 나가면 상태 반영 트랜잭션이 롤백되거나 진행 중인 결제 건이 실패로 기록된다.
+- **발송 실패는 예외로 전파하지 않는다.** `send()`는 끊긴 연결(`IOException`)뿐 아니라 이미 완료된 연결(`IllegalStateException`)로의 발송도 `false`로 돌려주고 그 연결을 맵에서 지운다. 연결이 닫힌 뒤 맵에서 지우는 콜백은 비동기로 돌아 닫힌 연결이 잠시 남을 수 있는데, 이때 예외가 호출부로 나가면 뒤이은 FCM 발송까지 빠지거나 진행 중인 결제 건이 실패로 기록된다.
 - **커넥션 존재 여부로 판정하면 안 된다.** 서버는 다음 쓰기를 시도할 때 비로소 클라이언트의 끊김을 알게 되므로, 앱을 떠난 직후에는 emitter가 잠시 맵에 남아 "연결됨"으로 보인다. 그 상태에서 발송이 `IOException`으로 실패해도 FCM이 억제되어 결과가 유실된다. **하필 입금을 확인한 폴링 주기가 곧 최종 결과를 보내는 주기**여서 가장 중요한 이벤트가 이 창에 걸린다. 이 때문에 `isConnected()`는 제거했다.
-- **입금 210초 타임아웃**(`UpbitDepositPollingProcessor.handleTimeout`)도 FCM 대상이다. 2차 인증은 카카오·네이버 앱에서 완료하므로 이 구간의 사용자는 대부분 티끌 앱을 떠나 있고, SSE는 끊겨 있다. "사용자가 화면 앞에 있으므로 SSE만으로 충분하다"는 초기 가정은 성립하지 않아 인증을 놓친 사용자가 아무 통보도 받지 못했다. `PENDING_PURCHASE`로 복구되어 재승인이 가능하므로 알림 본문은 재승인을 안내한다.
+- **입금 210초 타임아웃**(`DEPOSIT_TIMEOUT`)도 FCM 대상이다. 2차 인증은 카카오·네이버 앱에서 완료하므로 이 구간의 사용자는 대부분 티끌 앱을 떠나 있고, SSE는 끊겨 있다. "사용자가 화면 앞에 있으므로 SSE만으로 충분하다"는 초기 가정은 성립하지 않아 인증을 놓친 사용자가 아무 통보도 받지 못했다. `PENDING_PURCHASE`로 복구되어 재승인이 가능하므로 알림 본문은 재승인을 안내한다.
 - **남은 한계(알려진 이슈)**: `send()` 성공은 소켓에 써 넣는 데 성공했다는 뜻이지 앱이 실제로 화면에 표시했다는 보장은 아니다. 확실한 해법은 서버가 항상 FCM을 보내고 FE가 `eventId` 기준으로 중복을 제거하는 것이지만, 현재는 "FE에 중복 처리 부담을 주지 않는다"는 방침을 유지한다.
 - **발송이 생략되는 두 경우는 INFO로 로깅한다** — `tikkle.fcm.enabled=false`(빈 없음), 디바이스 토큰 0건. 생략되면 사용자에게 아무 흔적도 남지 않으므로, 로그가 없으면 "코드 누락인지 환경 문제인지" 구분할 수 없다.
-- **발송 3원칙**: ① 트랜잭션 커밋 이후 발송(`afterCommit`, 롤백 시 허위 알림 방지) ② 발송 실패는 상위로 전파하지 않고 로깅만(결제 파이프라인 비차단) ③ FCM이 무효 판정한 토큰(`UNREGISTERED`/`INVALID_ARGUMENT`)은 즉시 정리.
+- **발송 3원칙**: ① 트랜잭션 커밋 이후 발송(롤백 시 허위 알림 방지. 폴러의 결과는 SSE도 커밋 뒤에 보낸다) ② 발송 실패는 상위로 전파하지 않고 로깅만(결제 파이프라인 비차단) ③ FCM이 무효 판정한 토큰(`UNREGISTERED`/`INVALID_ARGUMENT`)은 즉시 정리.
 - **비활성 스위치**: `tikkle.fcm.enabled=false`(로컬 기본값)이면 `FirebaseMessaging` 빈이 없어 발송은 no-op이 된다. 페이로드·딥링크 상세 계약은 `Tikkle_notification_spec.md` §7 참조.
 
 ---
@@ -389,6 +391,8 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 ### 10.1 입금 폴링 — `UpbitDepositPollingScheduler` (3초 주기)
 
 `PENDING_DEPOSIT` 상태의 모든 건에 대해 `deposit_uuid`로 업비트 입금 상태를 조회한다.
+
+> **대기 건은 주기를 시작할 때 한 번의 조회로 읽는다**(결제 건·연동 계좌·코인을 조인). 대기 건이 늘어도 대기 중인 동안의 SQL은 주기마다 한 번이다. 업비트 키는 암호문 그대로 읽어 자기 차례에 복호화하므로, 한 사용자의 키를 복호화할 수 없어도 다른 사용자의 건은 그대로 처리한다. 체결 폴링(§10.3)도 같다.
 
 > **타임아웃 판정은 입금 상태 조회 뒤에 한다.** 경과 시간만으로 먼저 끊으면, 폴링이 다른 작업에 밀려 지연됐을 때 **실제로 도착한 입금까지 조회 없이 타임아웃 처리**된다. 그 뒤 사용자가 재승인하면 두 번째 입금 요청이 나가 **원화가 이중 입금**되고 첫 입금분은 업비트에 잔류한다. 계좌 정보가 없어 조회 자체가 불가능한 경우에만 경과 시간으로 판단한다.
 >
@@ -450,6 +454,7 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | ↳ 재조회: 취소가 아직 반영되지 않음 | 다음 주기에 다시 확인 |
 | 주문 조회·취소 실패 (5xx·429·타임아웃 등) | 상태를 바꾸지 않고 다음 주기에 재시도. 조회가 실패하면 취소도 요청하지 않는다 |
 | **20분 경과 + 여전히 확인 불가** | `FAILED`(사유: 주문 상태 확인 불가) + SSE `FAILED` + FCM `TRADE_FAILED`(업비트 앱에서 주문 내역을 확인하도록 안내). 체결됐는지, 미체결 주문이 남아 있는지 알 수 없으므로 **원화 위치를 단정하지 않는다** |
+| 연동 계좌 정보가 없음 | 주문을 조회할 수 없다. 20분까지 기다렸다가 위의 확인 불가와 같게 종결 |
 | 업비트 401/403 | `FAILED` + SSE `UPBIT_INVALID_KEY` + FCM `UPBIT_INVALID_KEY` |
 
 > **원화가 업비트에 남는 실패는 반드시 통보한다.** 이전에는 체결 수량 0 / `targetCoin` 누락 두 경로가 SSE도 FCM도 없이 조용히 `FAILED`로만 끝나, 사용자가 자기 원화가 업비트에 있다는 사실을 알 방법이 없었다.
@@ -463,6 +468,17 @@ SSE는 사용자가 승인 화면에서 대기하는 **최대 3분 구간**만 �
 | `PendingOrderExpirationScheduler` | 매시 정각 | 24시간 경과한 `PENDING_PURCHASE` → `NOT_INVESTED`. 승인이 진행 중이거나 그 사이 승인된 건은 건너뛰고, 실제로 바뀐 건에만 FCM `ORDER_EXPIRED` |
 | `AiPortfolioScheduler` | 02:00 / 14:00 KST | 성향 조합별 AI 추천 유니버스 생성 (DeepSeek) |
 | `CoinSyncScheduler` | 04:00 KST + 서버 기동 시 | 업비트 원화 마켓 메타데이터 동기화 (원화 외 마켓은 비활성). 실패해도 예외를 던지지 않아 기동을 막지 않고, 기존 메타데이터로 계속 운영한다 |
+
+**폴링 로그 기준** — 기다리는 동안에는 INFO 이상 로그를 남기지 않는다. 폴러가 돌고 있는지는 1분마다 남는 `[PollerHeartbeat]`로 확인한다.
+
+| 상황 | 로그 |
+| --- | --- |
+| 입금·체결을 기다리는 중, SSE 연결 없음 | DEBUG |
+| 결제 건의 상태가 바뀜 | `[PurchaseResultHandler]` INFO 한 줄 (이전 상태, 바뀐 상태, 사유) |
+| 업비트 조회·주문 실패 | ERROR 한 줄 — 결제 번호, 응답 코드, 응답 본문 앞부분. 스택은 남기지 않는다 |
+| 결과를 확인하지 못하고 종결 | ERROR 한 줄 |
+| 예상하지 못한 오류 | ERROR + 스택 |
+| 결제 수신·매수 승인을 업무 규칙으로 거절 (카드 불일치, 규칙 없음 등) | WARN 한 줄. 오류 알람은 ERROR 줄 수를 세므로 정상 거절을 ERROR로 남기지 않는다 |
 
 > 분산 락이 없으므로 **단일 인스턴스 구동을 가정**한다. 다중 인스턴스 배포 시 스케줄러 중복 실행 문제가 발생한다.
 

@@ -5,6 +5,7 @@ import com.tikkle.upbit.exception.UpbitDepositFailedException;
 import com.tikkle.upbit.exception.UpbitDepositInquiryFailedException;
 import com.tikkle.upbit.exception.UpbitInvalidKeyException;
 import com.tikkle.upbit.util.UpbitAuthUtil;
+import com.tikkle.upbit.util.UpbitErrorUtil;
 import com.tikkle.user.exception.InvalidTwoFactorProviderException;
 import lombok.extern.slf4j.Slf4j;
 
@@ -12,8 +13,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.client.RestClientException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -60,15 +62,14 @@ public class UpbitDepositClient {
                     .body(UpbitDepositResponse.class);
         } catch (UpbitInvalidKeyException e) {
             throw e;
-        } catch (RestClientResponseException e) {
-            log.error("[UpbitDepositClient] 업비트 원화 입금 요청 실패 - status: {}, body: {}", e.getStatusCode(), e.getResponseBodyAsString(), e);
-            if (e.getStatusCode().value() == 400 && e.getResponseBodyAsString() != null && e.getResponseBodyAsString().contains("two_factor_auth_required")) {
+        } catch (RestClientException e) {
+            if (e instanceof HttpClientErrorException.BadRequest badRequest && badRequest.getResponseBodyAsString().contains("two_factor_auth_required")) {
                 throw new InvalidTwoFactorProviderException();
             }
-            throw new UpbitDepositFailedException();
+            throw new UpbitDepositFailedException(UpbitErrorUtil.describe(e));
         } catch (Exception e) {
-            log.error("[UpbitDepositClient] 업비트 원화 입금 요청 실패", e);
-            throw new UpbitDepositFailedException();
+            log.error("[UpbitDepositClient] 원화 입금 요청 중 예상하지 못한 오류", e);
+            throw new UpbitDepositFailedException(e.toString());
         }
     }
 
@@ -93,12 +94,11 @@ public class UpbitDepositClient {
                     .body(UpbitDepositResponse.class);
         } catch (UpbitInvalidKeyException e) {
             throw e;
-        } catch (RestClientResponseException e) {
-            log.error("[UpbitDepositClient] 업비트 개별 입금 내역 조회 실패 - status: {}, body: {}", e.getStatusCode(), e.getResponseBodyAsString(), e);
-            throw new UpbitDepositInquiryFailedException();
+        } catch (RestClientException e) {
+            throw new UpbitDepositInquiryFailedException(UpbitErrorUtil.describe(e));
         } catch (Exception e) {
-            log.error("[UpbitDepositClient] 업비트 개별 입금 내역 조회 실패", e);
-            throw new UpbitDepositInquiryFailedException();
+            log.error("[UpbitDepositClient] 입금 내역 조회 중 예상하지 못한 오류 - uuid: {}", uuid, e);
+            throw new UpbitDepositInquiryFailedException(e.toString());
         }
     }
 }
