@@ -17,7 +17,7 @@ public interface PaymentSwagger {
     @Parameter(name = "X-Tikkle-Signature", description = "HMAC SHA256 서명값 (Body + Timestamp)", required = true, in = ParameterIn.HEADER)
     @Parameter(name = "X-Tikkle-Timestamp", description = "요청 생성 타임스탬프 (Unix Time - 초 단위)", required = true, in = ParameterIn.HEADER)
     @ApiResponses({
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "수신 성공 (중복/카드불일치/잔돈0원 건도 200으로 ActionType을 담아 응답). cleanMerchantName 필드는 AI 정제된 이름이 반환됩니다.",
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "수신 성공. 투자할 수 있으면 PENDING_PURCHASE, 잔돈이 0원이거나 최소 투자 금액에 못 미치면 그 이유를 actionType에 담아 응답합니다. cleanMerchantName 필드는 AI 정제된 이름이 반환됩니다.",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "정상 처리 (매수 대기)", value = "{ \"code\": \"SUCCESS\", \"message\": \"요청에 성공했습니다.\", \"data\": { \"paymentEventId\": 10293, \"actionType\": \"PENDING_PURCHASE\", \"cleanMerchantName\": \"스타벅스\", \"paymentAmount\": 4500, \"spareChange\": 5500, \"market\": \"KRW-BTC\", \"coinName\": \"비트코인\" } }"),
                             @ExampleObject(name = "AI 분류 실패/타임아웃 (ETC 폴백)", value = "{ \"code\": \"SUCCESS\", \"message\": \"요청에 성공했습니다.\", \"data\": { \"paymentEventId\": null, \"actionType\": \"IGNORE_NO_SPARE_CHANGE\", \"cleanMerchantName\": \"스타벅스일산문화센터\", \"paymentAmount\": 4500, \"spareChange\": 0, \"market\": null, \"coinName\": null } }")
@@ -30,6 +30,11 @@ public interface PaymentSwagger {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(
                             value = "{ \"code\": \"PAYMENT-001\", \"message\": \"유효하지 않은 서명입니다.\" }"
                     ))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "투자 대상이 아닌 결제 (타겟 카드 불일치, 이미 처리한 결제, 잔돈 투자 꺼짐). 다시 보내도 결과가 같습니다.",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "타겟 카드 불일치", value = "{ \"code\": \"PAYMENT-008\", \"message\": \"타겟 카드 결제 건이 아닙니다.\" }"),
+                            @ExampleObject(name = "이미 처리한 결제", value = "{ \"code\": \"PAYMENT-009\", \"message\": \"이미 처리된 결제 요청입니다.\" }")
+                    })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "413", description = "본문 크기 초과 (8KB). 서명 검사보다 먼저 판정합니다.",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(
                             value = "{ \"code\": \"COMMON-005\", \"message\": \"업로드 가능한 파일 용량을 초과했습니다.\" }"

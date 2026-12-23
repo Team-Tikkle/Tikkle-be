@@ -48,6 +48,7 @@ public class OrderApprovalController implements OrderApprovalSwagger {
      * @param eventId 구독할 결제 이벤트 ID
      * @return 결제 진행 상황을 전달하는 SSE Emitter
      */
+    @Override
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamOrderApproval(
             @AuthenticationPrincipal CustomUserDetails userDetails,
