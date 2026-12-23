@@ -20,9 +20,11 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.util.List;
-import java.util.stream.Collectors;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * AI가 생성해둔 후보군 캐시를 조회하여, 퀀트 엔진을 거친 뒤 사용자가 잔돈으로 매수할
@@ -53,7 +55,8 @@ public class TargetCoinRecommendationService {
      * 실패 시 기본 코인(BTC)으로 폴백.
      */
     public CoinRecommendation recommendCoin(Long userId) {
-        String targetMarket = DEFAULT_FALLBACK_MARKET;
+        // 후보에서 고르지 못하면 null 로 남고, 마지막에 기본 코인(BTC)으로 채운다
+        Coin targetCoin = null;
         String targetCoinName = DEFAULT_FALLBACK_COIN_NAME;
 
         InvestmentProfile profile = investmentProfileRepository.findByUserId(userId).orElse(null);
@@ -69,10 +72,10 @@ public class TargetCoinRecommendationService {
 
                     if (macroCandidates != null && !macroCandidates.isEmpty()) {
                         // 상장폐지된 코인이 섞이면 시세 조회가 통째로 실패하므로 활성 코인만 후보로 남긴다
-                        List<String> validMarkets = coinRepository.findAllByIsActiveTrue().stream().map(Coin::getMarket).toList();
+                        Map<String, Coin> activeCoins = findActiveCoins(macroCandidates);
 
                         List<AiRecommendationDto> validCandidates = macroCandidates.stream()
-                                .filter(dto -> validMarkets.contains(dto.market()))
+                                .filter(dto -> activeCoins.containsKey(dto.market()))
                                 .toList();
 
                         if (!validCandidates.isEmpty()) {
@@ -95,9 +98,9 @@ public class TargetCoinRecommendationService {
                                 log.info("[TargetCoinRecommendationService] 실시간 퀀트 스코어링 완료! 상위 3개 후보군: {}",
                                         finalTargets.stream().limit(3).map(dto -> dto.coinName() + "(" + dto.market() + ")").toList());
 
-                                targetMarket = finalTargets.get(0).market();
+                                targetCoin = activeCoins.get(finalTargets.get(0).market());
                                 targetCoinName = finalTargets.get(0).coinName();
-                                log.info("[TargetCoinRecommendationService] 최종 매수 타겟 코인 확정: {} ({})", targetCoinName, targetMarket);
+                                log.info("[TargetCoinRecommendationService] 최종 매수 타겟 코인 확정: {} ({})", targetCoinName, targetCoin.getMarket());
                             } else {
                                 log.warn("[TargetCoinRecommendationService] 퀀트 스코어링 후 유효한 후보군이 없습니다. Fallback으로 기본 코인(BTC)을 매수합니다.");
                             }
@@ -109,15 +112,25 @@ public class TargetCoinRecommendationService {
             }
         }
 
-        // 스코어링 경로는 활성 후보군에서만 고르지만 BTC 폴백 경로는 활성 여부를 거치지 않으므로, 최종 타겟을 다시 검증한다
-        String confirmedMarket = targetMarket;
-        Coin targetCoin = coinRepository.findByMarketAndIsActiveTrue(confirmedMarket)
-                .orElseThrow(() -> {
-                    log.error("[TargetCoinRecommendationService] 최종 타겟 코인이 비활성이거나 존재하지 않습니다 - market: {}", confirmedMarket);
-                    return new CoinNotFoundException();
-                });
+        // 후보에서 고른 코인은 위에서 활성 여부를 확인했다. 기본 코인은 확인한 적이 없으므로 여기서 확인한다
+        if (targetCoin == null) {
+            targetCoin = coinRepository.findByMarketAndIsActiveTrue(DEFAULT_FALLBACK_MARKET)
+                    .orElseThrow(() -> {
+                        log.error("[TargetCoinRecommendationService] 기본 코인이 비활성이거나 존재하지 않습니다 - market: {}", DEFAULT_FALLBACK_MARKET);
+                        return new CoinNotFoundException();
+                    });
+        }
 
-        return new CoinRecommendation(targetMarket, targetCoinName, targetCoin);
+        return new CoinRecommendation(targetCoin.getMarket(), targetCoinName, targetCoin);
+    }
+
+    /**
+     * 후보 가운데 상장 중인 코인만 마켓 코드로 찾을 수 있게 돌려준다. 코인 전체가 아니라 후보만 조회한다.
+     */
+    private Map<String, Coin> findActiveCoins(List<AiRecommendationDto> candidates) {
+        List<String> markets = candidates.stream().map(AiRecommendationDto::market).toList();
+        return coinRepository.findAllByMarketInAndIsActiveTrue(markets).stream()
+                .collect(Collectors.toMap(Coin::getMarket, Function.identity()));
     }
 
     /**

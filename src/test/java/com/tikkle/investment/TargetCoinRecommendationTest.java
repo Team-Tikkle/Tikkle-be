@@ -6,9 +6,12 @@ import com.tikkle.investment.exception.CoinNotFoundException;
 import com.tikkle.investment.repository.CoinRepository;
 import com.tikkle.investment.service.TargetCoinRecommendationService.CoinRecommendation;
 import com.tikkle.support.IntegrationTest;
+import com.tikkle.support.QueryStatistics;
 import com.tikkle.support.UpbitMockServer;
 import com.tikkle.user.entity.User;
+import jakarta.persistence.EntityManagerFactory;
 import okhttp3.mockwebserver.RecordedRequest;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.Arrays;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,6 +32,9 @@ class TargetCoinRecommendationTest extends IntegrationTest {
 
     @Autowired
     private CoinRepository coinRepository;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     private User owner;
 
@@ -89,6 +96,27 @@ class TargetCoinRecommendationTest extends IntegrationTest {
 
         assertThatThrownBy(() -> targetCoinRecommendationService.recommendCoin(owner.getId()))
                 .isInstanceOf(CoinNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("상장된 코인이 많아도 후보 코인만 한 번 조회한다")
+    void readsOnlyCandidateCoins() throws Exception {
+        String[] markets = IntStream.rangeClosed(1, 40).mapToObj(number -> "KRW-C" + number).toArray(String[]::new);
+        for (String market : markets) {
+            testData.createCoin(market, market);
+        }
+        String[] candidateMarkets = Arrays.copyOf(markets, 15);
+        testData.createCandidateHistory(candidates(candidateMarkets));
+        stubTickers(candidateMarkets);
+        // 첫 추천이 후보 목록을 Redis 에 올려 두므로, 평소 결제와 같은 두 번째 추천을 센다
+        targetCoinRecommendationService.recommendCoin(owner.getId());
+
+        Statistics statistics = QueryStatistics.of(entityManagerFactory, () -> targetCoinRecommendationService.recommendCoin(owner.getId()));
+
+        assertSoftly(softly -> {
+            softly.assertThat(statistics.getEntityStatistics(Coin.class.getName()).getLoadCount()).as("읽은 코인 행 수").isEqualTo(15);
+            softly.assertThat(statistics.getPrepareStatementCount()).as("SQL 수(투자 성향 1 + 후보 코인 1 + 최근 매수 1)").isEqualTo(3);
+        });
     }
 
     private void assertBitcoin(CoinRecommendation recommendation) {
