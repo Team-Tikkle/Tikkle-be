@@ -13,16 +13,12 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StreamUtils;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -35,17 +31,14 @@ import java.util.Set;
 @Slf4j
 @Component
 public class UpbitOrderClient {
-    private static final String MARKET_OFFLINE = "market_offline";
     private static final String DUPLICATED_IDENTIFIER = "duplicated_identifier";
     // 4xx 이지만 잠시 뒤 다시 요청하면 접수될 수 있는 응답: 요청 시간 초과, 과다 요청 차단, 요청 수 초과
     private static final Set<Integer> TEMPORARY_CLIENT_ERRORS = Set.of(408, 418, 429);
 
     private final RestClient restClient;
-    private final JsonMapper jsonMapper;
 
-    public UpbitOrderClient(RestClient upbitRestClient, JsonMapper jsonMapper) {
+    public UpbitOrderClient(RestClient upbitRestClient) {
         this.restClient = upbitRestClient;
-        this.jsonMapper = jsonMapper;
     }
 
     /**
@@ -109,9 +102,8 @@ public class UpbitOrderClient {
      * 점검이면 키에는 문제가 없으므로 재연동을 안내하지 않도록 구분합니다. 바로 이어지는 식별자 조회에도 같은 기준을 씁니다.
      */
     private void handleForbidden(ClientHttpResponse response) throws IOException {
-        String body = StreamUtils.copyToString(response.getBody(), StandardCharsets.UTF_8);
-        if (MARKET_OFFLINE.equals(errorName(body))) {
-            throw new UpbitOrderUnconfirmedException("업비트 점검 중 " + MARKET_OFFLINE);
+        if (UpbitErrorUtil.isMarketOffline(response)) {
+            throw new UpbitOrderUnconfirmedException("업비트 점검 중");
         }
         throw new UpbitInvalidKeyException();
     }
@@ -123,15 +115,7 @@ public class UpbitOrderClient {
     private boolean isRejected(RestClientResponseException e) {
         return e.getStatusCode().is4xxClientError()
                 && !TEMPORARY_CLIENT_ERRORS.contains(e.getStatusCode().value())
-                && !DUPLICATED_IDENTIFIER.equals(errorName(e.getResponseBodyAsString()));
-    }
-
-    private String errorName(String body) {
-        try {
-            return jsonMapper.readTree(body).path("error").path("name").asString("");
-        } catch (JacksonException e) {
-            return "";
-        }
+                && !DUPLICATED_IDENTIFIER.equals(UpbitErrorUtil.errorName(e.getResponseBodyAsString()));
     }
 
     // 주문 번호가 없으면 이후 추적을 할 수 없다. 응답을 받지 못한 것과 같게 다룬다

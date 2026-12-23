@@ -35,11 +35,13 @@ import java.util.stream.Collectors;
 
 /**
  * 사용자 설정(잔돈 규칙, 투자 활성화 여부, 연동 계좌 등)을 관리하는 비즈니스 로직 서비스입니다.
+ *
+ * <p>트랜잭션은 메서드마다 겁니다. 클래스에 걸면 업비트를 기다리는 키 변경까지 DB 연결을 쥡니다.
+ * 이 메서드만 {@code NOT_SUPPORTED}로 빼도 메서드가 끝날 때까지 세션이 유지돼 연결이 반환되지 않습니다.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
-@Transactional(readOnly = true)
 public class SettingsService {
     private final UserRepository userRepository;
     private final CategorySpareChangeRuleRepository categorySpareChangeRuleRepository;
@@ -54,6 +56,7 @@ public class SettingsService {
      * @param userId 조회할 사용자 ID
      * @return 설정 정보 응답 DTO
      */
+    @Transactional(readOnly = true)
     public SettingsResponse getSettings(Long userId) {
         Map<PaymentCategory, RuleType> dbRules = categorySpareChangeRuleRepository.findByUserId(userId).stream()
                 .collect(Collectors.toMap(CategorySpareChangeRule::getCategory, CategorySpareChangeRule::getRuleType));
@@ -157,23 +160,31 @@ public class SettingsService {
     /**
      * 업비트 API 키를 등록 또는 수정하고 유효성을 검증합니다.
      *
+     * <p>검증은 업비트를 다섯 번 부르므로 트랜잭션 없이 실행합니다. 기다리는 동안 DB 연결을 쥐지 않고,
+     * 검증이 끝나면 키와 2차 인증 수단만 저장해 그 사이에 바뀐 다른 설정(투자 활성화, 타겟 카드)을 덮어쓰지 않습니다.
+     *
      * @param userId 변경할 사용자 ID
      * @param request 업비트 키 및 2차 인증 정보
+     * @throws LinkedAccountNotFoundException 연동 계좌가 없거나 검증하는 동안 탈퇴한 경우
      */
-    @Transactional
     public void updateUpbitKey(Long userId, UpdateUpbitKeyRequest request) {
         log.info("[SettingsService] 업비트 API 키 수정 및 유효성 검증 시작 - userId: {}", userId);
-        
-        // 1. 엔티티 존재 여부 확인 (없으면 예외 발생)
-        LinkedAccount account = linkedAccountRepository.findByUserId(userId)
-                .orElseThrow(LinkedAccountNotFoundException::new);
+
+        // 1. 연동 계좌 존재 여부 확인 (없으면 예외 발생)
+        if (!linkedAccountRepository.existsByUserId(userId)) {
+            throw new LinkedAccountNotFoundException();
+        }
 
         // 2. 업비트 키 유효성 검사
         upbitKeyValidationService.validateKeyOrThrow(request.upbitAccessKey(), request.upbitSecretKey());
 
         // 3. 검증 통과 후 업데이트
-        account.updateUpbitCredentials(request.upbitAccessKey(), request.upbitSecretKey(), request.twoFactorProvider());
-        
+        int updated = linkedAccountRepository.updateUpbitCredentials(
+                userId, request.upbitAccessKey(), request.upbitSecretKey(), request.twoFactorProvider());
+        if (updated == 0) {
+            throw new LinkedAccountNotFoundException();
+        }
+
         log.info("[SettingsService] 업비트 API 키 수정 완료 - userId: {}", userId);
     }
 
