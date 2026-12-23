@@ -1,5 +1,6 @@
 package com.tikkle.upbit.service;
 
+import com.tikkle.global.exception.CustomException;
 import com.tikkle.upbit.client.UpbitOrderClient;
 import com.tikkle.upbit.dto.response.UpbitOrderResponse;
 import com.tikkle.upbit.dto.response.UpbitOrderResponse.UpbitTrade;
@@ -106,8 +107,12 @@ public class UpbitTradeService {
         // 이 지점부터 주문은 업비트에 실재한다. uuid를 잃으면 코인이 유실되므로 예외를 밖으로 내보내지 않는다.
         try {
             return awaitExecution(uuid, accessKey, secretKey);
+        } catch (CustomException e) {
+            log.error("[UpbitTradeService] 주문 접수 후 체결 확인 실패, 비동기 추적으로 전환 - identifier: {}, uuid: {}, 원인: {}",
+                    identifier, uuid, e.getMessage());
+            return TradeResult.pending(uuid);
         } catch (Exception e) {
-            log.error("[UpbitTradeService] 주문 접수 후 체결 확인 실패, 비동기 추적으로 전환 - uuid: {}", uuid, e);
+            log.error("[UpbitTradeService] 주문 접수 후 예상하지 못한 오류, 비동기 추적으로 전환 - identifier: {}, uuid: {}", identifier, uuid, e);
             return TradeResult.pending(uuid);
         }
     }
@@ -125,18 +130,18 @@ public class UpbitTradeService {
             return upbitOrderClient.placeMarketBuyOrder(market, orderAmount, accessKey, secretKey, identifier).uuid();
         } catch (UpbitOrderFailedException | UpbitOrderUnconfirmedException e) {
             // 키 문제(UpbitInvalidKeyException)는 재조회도 같은 이유로 실패하므로 여기서 잡지 않고 그대로 전파한다
-            UpbitOrderResponse existing = findAcceptedOrder(identifier, accessKey, secretKey).orElseThrow(() -> e);
+            UpbitOrderResponse existing = findAcceptedOrder(identifier, accessKey, secretKey, e).orElseThrow(() -> e);
             log.warn("[UpbitTradeService] 주문 요청은 실패했으나 identifier로 접수된 주문을 확인, 해당 주문을 이어서 추적 - identifier: {}, uuid: {}",
                     identifier, existing.uuid());
             return existing.uuid();
         }
     }
 
-    private Optional<UpbitOrderResponse> findAcceptedOrder(String identifier, String accessKey, String secretKey) {
+    private Optional<UpbitOrderResponse> findAcceptedOrder(String identifier, String accessKey, String secretKey, CustomException orderFailure) {
         try {
             return upbitOrderClient.findOrderByIdentifier(identifier, accessKey, secretKey);
         } catch (UpbitOrderInquiryFailedException e) {
-            throw new UpbitOrderUnconfirmedException();
+            throw new UpbitOrderUnconfirmedException("주문: " + orderFailure.getMessage() + ", 조회: " + e.getMessage());
         }
     }
 
@@ -155,7 +160,6 @@ public class UpbitTradeService {
             if (filled.isPresent()) return filled.get();
         }
 
-        log.info("[UpbitTradeService] 5초 내 체결 실패, 비동기 추적으로 전환 - uuid: {}", uuid);
         return TradeResult.pending(uuid);
     }
 

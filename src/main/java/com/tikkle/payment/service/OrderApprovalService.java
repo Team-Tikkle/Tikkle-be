@@ -11,6 +11,7 @@ import com.tikkle.payment.repository.PaymentEventRepository;
 import com.tikkle.payment.sse.SseConnectionManager;
 import com.tikkle.upbit.client.UpbitDepositClient;
 import com.tikkle.upbit.dto.response.UpbitDepositResponse;
+import com.tikkle.upbit.exception.UpbitDepositFailedException;
 import com.tikkle.user.entity.LinkedAccount;
 import com.tikkle.user.exception.LinkedAccountNotFoundException;
 import com.tikkle.user.exception.InvalidTwoFactorProviderException;
@@ -124,8 +125,11 @@ public class OrderApprovalService {
                     account.getUpbitAccessKey(),
                     account.getUpbitSecretKey()
             );
+        } catch (UpbitDepositFailedException e) {
+            log.error("[OrderApprovalService] 업비트 입금 요청 실패 - eventId: {}, 원인: {}", eventId, e.getMessage());
+            throw e;
         } catch (CustomException e) {
-            log.error("[OrderApprovalService] 매수 승인 실패 (도메인 예외) - eventId: {}", eventId, e);
+            log.warn("[OrderApprovalService] 매수 승인 거절 - eventId: {}, 사유: {}", eventId, e.getMessage());
             throw e;
         } catch (Exception e) {
             log.error("[OrderApprovalService] 매수 승인(입금 요청) 실패 - eventId: {}", eventId, e);

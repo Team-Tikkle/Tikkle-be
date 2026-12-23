@@ -46,11 +46,6 @@ public class UpbitTradePollingProcessor {
      */
     public void process(PollingTarget target) {
         Long eventId = target.eventId();
-        if (!target.hasUpbitKey()) {
-            log.warn("[UpbitTradePollingProcessor] LinkedAccount가 존재하지 않습니다 - eventId: {}, userId: {}", eventId, target.userId());
-            return;
-        }
-
         String accessKey = aes256Converter.convertToEntityAttribute(target.encryptedAccessKey());
         String secretKey = aes256Converter.convertToEntityAttribute(target.encryptedSecretKey());
 
@@ -60,10 +55,15 @@ public class UpbitTradePollingProcessor {
         boolean retryExpired = baseTime.plusMinutes(TIMEOUT_MINUTES + RETRY_GRACE_MINUTES).isBefore(now);
 
         try {
+            // 계좌 정보가 없으면 주문을 확인할 방법이 없다. 다른 확인 실패와 같은 기한까지만 기다린다
+            if (!target.hasUpbitKey()) {
+                if (retryExpired) purchaseResultHandler.end(target, PurchaseEnding.EXECUTION_UNCONFIRMED);
+                return;
+            }
+
             // 1. 주문 상태 조회 (트랜잭션 없음)
-            log.info("[UpbitTradePollingProcessor] 업비트 주문 상태 조회 API 폴링 시작 - eventId: {}, tradeUuid: {}", eventId, target.tradeUuid());
             UpbitOrderResponse orderDetails = upbitOrderClient.getOrderDetails(target.tradeUuid(), accessKey, secretKey);
-            log.info("[UpbitTradePollingProcessor] 업비트 주문 상태 조회 API 응답 수신 - eventId: {}, state: {}", eventId, orderDetails.state());
+            log.debug("[UpbitTradePollingProcessor] 주문 상태 조회 - eventId: {}, tradeUuid: {}, state: {}", eventId, target.tradeUuid(), orderDetails.state());
 
             // 2. 시장가 매수는 부분 체결 후 잔량이 cancel 되는 것이 정상 흐름이므로 done/cancel 모두 체결 확인 대상이다
             if (orderDetails.isClosed()) {
@@ -94,7 +94,8 @@ public class UpbitTradePollingProcessor {
             log.error("[UpbitTradePollingProcessor] 업비트 인증 키 만료/권한 없음 - eventId: {}", eventId);
             purchaseResultHandler.end(target, PurchaseEnding.INVALID_KEY);
         } catch (UpbitOrderInquiryFailedException | UpbitOrderCancelFailedException e) {
-            log.error("[UpbitTradePollingProcessor] 주문 상태 확인 실패 - eventId: {}, timedOut: {}, retryExpired: {}", eventId, timedOut, retryExpired, e);
+            log.error("[UpbitTradePollingProcessor] 주문 상태 확인 실패 - eventId: {}, timedOut: {}, retryExpired: {}, 원인: {}",
+                    eventId, timedOut, retryExpired, e.getMessage());
             if (retryExpired) purchaseResultHandler.end(target, PurchaseEnding.EXECUTION_UNCONFIRMED);
         }
     }
@@ -112,7 +113,6 @@ public class UpbitTradePollingProcessor {
 
         Optional<TradeResult> filled = TradeResult.ofFills(target.tradeUuid(), order.trades());
         if (filled.isEmpty()) {
-            log.warn("[UpbitTradePollingProcessor] 주문 종료(state={}) 이나 체결 수량 0 - eventId: {}", order.state(), target.eventId());
             purchaseResultHandler.end(target, PurchaseEnding.ORDER_NOT_FILLED, order.state());
             return;
         }

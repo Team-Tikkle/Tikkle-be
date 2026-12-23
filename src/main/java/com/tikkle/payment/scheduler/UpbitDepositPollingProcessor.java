@@ -58,36 +58,30 @@ public class UpbitDepositPollingProcessor {
         try {
             // 계좌 정보가 없으면 입금 상태를 확인할 방법이 없으므로 경과 시간만으로 판단한다
             if (!target.hasUpbitKey()) {
-                if (expired) {
-                    log.warn("[UpbitDepositPollingProcessor] 입금 대기 타임아웃(계좌 정보 없음) - eventId: {}", eventId);
-                    purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_TIMEOUT);
-                }
+                if (expired) purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_TIMEOUT);
                 return;
             }
 
             // 1. 입금 상태 조회 (외부 API - 트랜잭션 없음)
             // 타임아웃 판정보다 먼저 조회한다. 폴링이 다른 작업에 밀려 지연되면 실제로 도착한 입금까지
             // 조회 없이 타임아웃 처리되고, 사용자가 재승인하면 원화가 이중 입금된다.
-            log.info("[UpbitDepositPollingProcessor] 업비트 입금 상태 조회 API 폴링 시작 - eventId: {}, depositUuid: {}", eventId, target.depositUuid());
             UpbitDepositResponse response;
             try {
                 response = upbitDepositClient.getDepositDetails(target.depositUuid(), accessKey, secretKey);
             } catch (UpbitDepositInquiryFailedException e) {
                 // 조회 실패(5xx·429·타임아웃 등)는 입금의 실제 상태를 알 수 없다는 뜻이다. 사용자가 2차 인증을 마치면
                 // 원화는 입금되므로 여기서 실패로 확정하지 않고 다음 주기에 다시 조회한다.
-                log.error("[UpbitDepositPollingProcessor] 입금 상태 조회 실패 - eventId: {}, expired: {}, retryExpired: {}", eventId, expired, retryExpired, e);
+                log.error("[UpbitDepositPollingProcessor] 입금 상태 조회 실패 - eventId: {}, expired: {}, retryExpired: {}, 원인: {}",
+                        eventId, expired, retryExpired, e.getMessage());
                 if (retryExpired) purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_UNCONFIRMED);
                 return;
             }
-            log.info("[UpbitDepositPollingProcessor] 업비트 입금 상태 조회 API 응답 수신 - eventId: {}, state: {}", eventId, response.state());
+            log.debug("[UpbitDepositPollingProcessor] 입금 상태 조회 - eventId: {}, depositUuid: {}, state: {}", eventId, target.depositUuid(), response.state());
 
             // 2. 상태가 ACCEPTED 인 경우 매수 체결 진행. 경과 시간과 무관하게 입금이 도착했으면 진행한다
             if ("ACCEPTED".equalsIgnoreCase(response.state())) {
                 depositArrived = true;
-                if (expired) {
-                    log.warn("[UpbitDepositPollingProcessor] 타임아웃 경과 후 입금 도착 확인, 매수 진행 - eventId: {}", eventId);
-                }
-                log.info("[UpbitDepositPollingProcessor] 입금 완료 확인, 매수 진행 - eventId: {}", eventId);
+                log.info("[UpbitDepositPollingProcessor] 입금 완료 확인, 매수 진행 - eventId: {}, 타임아웃 경과 후 도착: {}", eventId, expired);
 
                 String targetMarket = target.market() != null ? target.market() : DEFAULT_FALLBACK_MARKET;
                 String coinName = target.coinName() != null ? target.coinName() : "코인";
@@ -97,7 +91,8 @@ public class UpbitDepositPollingProcessor {
                 } catch (UpbitOrderUnconfirmedException e) {
                     // 주문이 접수됐는지 알 수 없다. 실패로 확정하면 실제로 산 코인을 잃어버리므로 상태를 그대로 두고 다음 주기에
                     // 같은 식별자로 다시 요청한다. 이미 접수됐으면 업비트가 중복으로 거절하고 식별자 조회로 그 주문을 찾는다.
-                    log.error("[UpbitDepositPollingProcessor] 매수 주문 접수 여부 확인 실패 - eventId: {}, retryExpired: {}", eventId, retryExpired);
+                    log.error("[UpbitDepositPollingProcessor] 매수 주문 접수 여부 확인 실패 - eventId: {}, retryExpired: {}, 원인: {}",
+                            eventId, retryExpired, e.getMessage());
                     if (retryExpired) purchaseResultHandler.end(target, PurchaseEnding.ORDER_UNCONFIRMED);
                     return;
                 }
@@ -108,14 +103,11 @@ public class UpbitDepositPollingProcessor {
                     purchaseResultHandler.complete(target, targetMarket, coinName, result, "시장가 매수 체결 완료");
                 }
             } else if ("REJECTED".equalsIgnoreCase(response.state())) {
-                log.warn("[UpbitDepositPollingProcessor] 입금 거절 - eventId: {}, state: {}", eventId, response.state());
                 purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_REJECTED);
             } else if ("CANCELLED".equalsIgnoreCase(response.state())) {
-                log.warn("[UpbitDepositPollingProcessor] 입금 취소 - eventId: {}, state: {}", eventId, response.state());
                 purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_CANCELLED);
             } else if (expired) {
                 // 3. 입금이 도착하지 않은 채 210초가 지났을 때만 타임아웃 처리한다
-                log.warn("[UpbitDepositPollingProcessor] 입금 대기 타임아웃 - eventId: {}, state: {}", eventId, response.state());
                 purchaseResultHandler.end(target, PurchaseEnding.DEPOSIT_TIMEOUT);
             } else {
                 sseConnectionManager.send(eventId, "PROCESSING", "업비트 입금 2차 인증 대기 중");
@@ -125,7 +117,7 @@ public class UpbitDepositPollingProcessor {
             log.error("[UpbitDepositPollingProcessor] 업비트 인증 키 만료/권한 없음 - eventId: {}", eventId);
             purchaseResultHandler.end(target, PurchaseEnding.INVALID_KEY);
         } catch (UpbitOrderFailedException e) {
-            log.error("[UpbitDepositPollingProcessor] 업비트 매수 주문 실패 - eventId: {}", eventId, e);
+            log.error("[UpbitDepositPollingProcessor] 업비트가 매수 주문을 거절 - eventId: {}, 원인: {}", eventId, e.getMessage());
             purchaseResultHandler.end(target, PurchaseEnding.ORDER_REJECTED);
         } catch (Exception e) {
             // DB 순단처럼 어디까지 진행됐는지 알 수 없는 오류다. 입금이나 매수가 이미 이뤄졌을 수 있으므로 실패로 확정하지 않고

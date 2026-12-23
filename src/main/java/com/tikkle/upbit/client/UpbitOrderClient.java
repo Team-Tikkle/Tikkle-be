@@ -7,6 +7,7 @@ import com.tikkle.upbit.exception.UpbitOrderFailedException;
 import com.tikkle.upbit.exception.UpbitOrderInquiryFailedException;
 import com.tikkle.upbit.exception.UpbitOrderUnconfirmedException;
 import com.tikkle.upbit.util.UpbitAuthUtil;
+import com.tikkle.upbit.util.UpbitErrorUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StreamUtils;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -84,21 +86,21 @@ public class UpbitOrderClient {
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(params)
                     .retrieve()
-                    .onStatus(status -> status.value() == 403, (request, response) -> handleForbidden(response, identifier))
+                    .onStatus(status -> status.value() == 403, (request, response) -> handleForbidden(response))
                     .body(UpbitOrderResponse.class);
             return requireUuid(order);
         } catch (UpbitInvalidKeyException | UpbitOrderUnconfirmedException e) {
             throw e;
         } catch (RestClientResponseException e) {
-            log.error("[UpbitOrderClient] 업비트 매수 주문 실패 - identifier: {}, status: {}, body: {}",
-                    identifier, e.getStatusCode(), e.getResponseBodyAsString(), e);
             if (isRejected(e)) {
-                throw new UpbitOrderFailedException();
+                throw new UpbitOrderFailedException(UpbitErrorUtil.describe(e));
             }
-            throw new UpbitOrderUnconfirmedException();
+            throw new UpbitOrderUnconfirmedException(UpbitErrorUtil.describe(e));
+        } catch (RestClientException e) {
+            throw new UpbitOrderUnconfirmedException(UpbitErrorUtil.describe(e));
         } catch (Exception e) {
-            log.error("[UpbitOrderClient] 업비트 매수 주문 실패 - identifier: {}", identifier, e);
-            throw new UpbitOrderUnconfirmedException();
+            log.error("[UpbitOrderClient] 매수 주문 중 예상하지 못한 오류 - identifier: {}", identifier, e);
+            throw new UpbitOrderUnconfirmedException(e.toString());
         }
     }
 
@@ -106,11 +108,10 @@ public class UpbitOrderClient {
      * 업비트는 키 권한이 없을 때뿐 아니라 점검 중일 때도 주문을 403으로 거절합니다.
      * 점검이면 키에는 문제가 없으므로 재연동을 안내하지 않도록 구분합니다. 바로 이어지는 식별자 조회에도 같은 기준을 씁니다.
      */
-    private void handleForbidden(ClientHttpResponse response, String identifier) throws IOException {
+    private void handleForbidden(ClientHttpResponse response) throws IOException {
         String body = StreamUtils.copyToString(response.getBody(), StandardCharsets.UTF_8);
         if (MARKET_OFFLINE.equals(errorName(body))) {
-            log.warn("[UpbitOrderClient] 업비트 점검 중이라 매수 주문을 확인하지 못함 - identifier: {}", identifier);
-            throw new UpbitOrderUnconfirmedException();
+            throw new UpbitOrderUnconfirmedException("업비트 점검 중 " + MARKET_OFFLINE);
         }
         throw new UpbitInvalidKeyException();
     }
@@ -161,16 +162,20 @@ public class UpbitOrderClient {
                     .uri("/v1/order?identifier=" + identifier)
                     .header(HttpHeaders.AUTHORIZATION, token)
                     .retrieve()
-                    .onStatus(status -> status.value() == 403, (request, response) -> handleForbidden(response, identifier))
+                    .onStatus(status -> status.value() == 403, (request, response) -> handleForbidden(response))
                     .body(UpbitOrderResponse.class);
             return Optional.of(requireUuid(order));
         } catch (UpbitInvalidKeyException e) {
             throw e;
         } catch (HttpClientErrorException.NotFound e) {
             return Optional.empty();
+        } catch (RestClientException e) {
+            throw new UpbitOrderInquiryFailedException(UpbitErrorUtil.describe(e));
+        } catch (UpbitOrderUnconfirmedException e) {
+            throw new UpbitOrderInquiryFailedException(e.getMessage());
         } catch (Exception e) {
-            log.warn("[UpbitOrderClient] identifier 주문 조회 실패(접수 여부 모름) - identifier: {}", identifier, e);
-            throw new UpbitOrderInquiryFailedException();
+            log.error("[UpbitOrderClient] identifier 주문 조회 중 예상하지 못한 오류 - identifier: {}", identifier, e);
+            throw new UpbitOrderInquiryFailedException(e.toString());
         }
     }
 
@@ -195,12 +200,11 @@ public class UpbitOrderClient {
                     .body(UpbitOrderResponse.class);
         } catch (UpbitInvalidKeyException e) {
             throw e;
-        } catch (RestClientResponseException e) {
-            log.error("[UpbitOrderClient] 업비트 주문 내역 조회 실패 - status: {}, body: {}", e.getStatusCode(), e.getResponseBodyAsString(), e);
-            throw new UpbitOrderInquiryFailedException();
+        } catch (RestClientException e) {
+            throw new UpbitOrderInquiryFailedException(UpbitErrorUtil.describe(e));
         } catch (Exception e) {
-            log.error("[UpbitOrderClient] 업비트 주문 내역 조회 실패", e);
-            throw new UpbitOrderInquiryFailedException();
+            log.error("[UpbitOrderClient] 주문 내역 조회 중 예상하지 못한 오류 - uuid: {}", uuid, e);
+            throw new UpbitOrderInquiryFailedException(e.toString());
         }
     }
 
@@ -225,12 +229,11 @@ public class UpbitOrderClient {
                     .body(UpbitOrderResponse.class);
         } catch (UpbitInvalidKeyException e) {
             throw e;
-        } catch (RestClientResponseException e) {
-            log.error("[UpbitOrderClient] 업비트 주문 취소 실패 - uuid: {}, status: {}", uuid, e.getStatusCode(), e);
-            throw new UpbitOrderCancelFailedException();
+        } catch (RestClientException e) {
+            throw new UpbitOrderCancelFailedException(UpbitErrorUtil.describe(e));
         } catch (Exception e) {
-            log.error("[UpbitOrderClient] 업비트 주문 취소 실패 - uuid: {}", uuid, e);
-            throw new UpbitOrderCancelFailedException();
+            log.error("[UpbitOrderClient] 주문 취소 중 예상하지 못한 오류 - uuid: {}", uuid, e);
+            throw new UpbitOrderCancelFailedException(e.toString());
         }
     }
 }

@@ -57,14 +57,12 @@ public class SettingsCacheService {
     private Map<String, String> loadSettingsFromDb(Long userId) {
         var accountOpt = linkedAccountRepository.findByUserId(userId);
         if (accountOpt.isEmpty()) {
-            log.error("[SettingsCacheService] 연동 계좌(카드) 정보 미존재 - userId: {}", userId);
             throw new LinkedAccountNotFoundException();
         }
 
         var account = accountOpt.get();
         List<CategorySpareChangeRule> rules = categorySpareChangeRuleRepository.findByUserId(userId);
         if (rules == null || rules.isEmpty()) {
-            log.error("[SettingsCacheService] 카테고리 잔돈 규칙 미존재 - userId: {}", userId);
             throw new NoCategoryRuleException();
         }
 

@@ -1,5 +1,6 @@
 package com.tikkle.payment.service;
 
+import com.tikkle.global.exception.CustomException;
 import com.tikkle.investment.entity.Coin;
 import com.tikkle.investment.service.TargetCoinRecommendationService;
 import com.tikkle.investment.service.TargetCoinRecommendationService.CoinRecommendation;
@@ -108,7 +109,7 @@ public class PaymentService {
             // 3단계: 잔돈 계산
             String ruleTypeStr = userSettings.get(classification.category().name());
             if (ruleTypeStr == null) {
-                log.error("[PaymentService] 투자 규칙 설정 미존재 - userId: {}, category: {}", request.userId(), classification.category());
+                log.info("[PaymentService] 투자 규칙 설정 미존재 - userId: {}, category: {}", request.userId(), classification.category());
                 throw new NoCategoryRuleException();
             }
             RuleType ruleType = RuleType.valueOf(ruleTypeStr);
@@ -138,12 +139,21 @@ public class PaymentService {
             throw e;
         } catch (Exception e) {
             // 처리하지 못했거나 업무 규칙으로 거절한 요청은 키를 지워, 같은 요청이 다시 오면 다시 판정한다
-            log.error("[PaymentService] 결제 처리 중 오류 발생, Redis 캐시 정리 - transactionId: {}", request.transactionId(), e);
+            if (isRefusal(e)) {
+                log.warn("[PaymentService] 결제 요청 거절 - userId: {}, transactionId: {}, 사유: {}", request.userId(), request.transactionId(), e.getMessage());
+            } else {
+                log.error("[PaymentService] 결제 처리 중 오류 발생, Redis 캐시 정리 - transactionId: {}", request.transactionId(), e);
+            }
             if (keyAcquired) {
                 releaseTransactionKey(redisTxKey, request.transactionId());
             }
             throw e;
         }
+    }
+
+    // 카드 불일치, 투자 꺼짐, 규칙 없음처럼 예상한 거절인지. 서버 쪽 문제(5xx)는 거절이 아니라 오류다
+    private static boolean isRefusal(Exception e) {
+        return e instanceof CustomException refusal && refusal.getErrorCode().getHttpStatus().is4xxClientError();
     }
 
     /**
