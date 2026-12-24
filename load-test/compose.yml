@@ -1,0 +1,118 @@
+# 부하 측정용 로컬 환경. run.sh 가 띄우고 끝나면 지운다. 로컬 개발은 ../docker-compose.local.yml 을 쓴다.
+#
+# 네트워크가 바깥과 끊겨 있어(internal) 실제 업비트·Gemini 를 부를 수 없고, 포트도 열지 않는다.
+# 여기 있는 키와 비밀번호는 전부 이 환경에서만 쓰는 가짜 값이다.
+# CPU 4개를 나눠 쓴다: 앱 0·1번, MySQL 2번, 나머지 3번. 부하 도구가 앱의 CPU 를 빼앗지 않게 한다.
+name: tikkle-load-test
+
+x-fake-keys: &fake-keys
+  JWT_SECRET: load-test-only-jwt-secret-0123456789-0123456789-0123456789-012345
+  TIKKLE_PAYMENT_SECRET_KEY: load-test-only-payment-secret
+  # AES-256 키는 정확히 32바이트여야 한다
+  TIKKLE_ENCRYPT_SECRET_KEY: load-test-only-aes-key-012345678
+
+services:
+  mysql:
+    image: mysql:8.4
+    cpuset: "2"
+    mem_limit: 1g
+    # 앱(JVM)과 같은 시간대. 다르면 방금 만든 결제가 이미 만료된 것으로 처리된다
+    command: ["mysqld", "--default-time-zone=+09:00"]
+    environment:
+      MYSQL_DATABASE: tikkle_db
+      MYSQL_ROOT_PASSWORD: load-test-only
+    healthcheck:
+      # 첫 기동의 임시 서버는 TCP 를 열지 않는다. TCP 로 확인해야 준비가 끝난 것이다
+      test: ["CMD", "mysql", "-uroot", "-pload-test-only", "-h127.0.0.1", "-e", "SELECT 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  redis:
+    image: redis:7-alpine
+    cpuset: "3"
+    # 운영 docker-compose.yml 과 같은 옵션
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 업비트·Gemini 대역 서버. 시험 데이터와 결과 정리 스크립트도 이 컨테이너의 Node 로 돌린다
+  stub:
+    image: node:24-bookworm-slim
+    cpuset: "3"
+    mem_limit: 256m
+    command: ["node", "/load-test/stub/server.js"]
+    environment:
+      <<: *fake-keys
+    volumes:
+      - ./:/load-test
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:9090/__stats').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    # 운영 Dockerfile 과 같은 이미지
+    image: eclipse-temurin:21-jre-jammy
+    # 운영 서버(t4g.medium)와 같은 2개. CPU 개수에 따라 스레드를 쓰는 방식이 달라져 결과가 바뀐다
+    cpuset: "0,1"
+    # 운영은 2560m. Docker 에 준 메모리가 4GB 인 PC 에서도 돌도록 줄였다. 힙 비율은 운영과 같다
+    mem_limit: 1536m
+    command: ["java", "-jar", "/app/app.jar"]
+    environment:
+      <<: *fake-keys
+      TZ: Asia/Seoul
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/tikkle_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Seoul
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: load-test-only
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      # 외부 API 주소를 모두 대역 서버로 돌린다
+      UPBIT_API_BASE_URL: http://stub:9090
+      GOOGLE_GEMINI_BASE_URL: http://stub:9090
+      SPRING_AI_OPENAI_BASE_URL: http://stub:9090
+      GEMINI_API_KEY: load-test-only
+      SPRING_AI_GOOGLE_GENAI_API_KEY: load-test-only
+      SPRING_AI_OPENAI_API_KEY: load-test-only
+      COOLSMS_API_KEY: load-test-only
+      COOLSMS_API_SECRET: load-test-only
+      COOLSMS_SENDER_NUMBER: "01000000000"
+      FCM_ENABLED: "false"
+      # 관리 포트에서 지표를 읽는다(운영은 health 만 연다)
+      MANAGEMENT_SERVER_PORT: 8081
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,metrics
+    volumes:
+      - ./.build/app.jar:/app/app.jar:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health"]
+      interval: 2s
+      timeout: 5s
+      start_period: 120s
+      retries: 60
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      stub: { condition: service_healthy }
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: ["k6"]
+    cpuset: "3"
+    mem_limit: 768m
+    # 결과 파일을 마운트한 폴더에 쓴다
+    user: root
+    environment:
+      <<: *fake-keys
+    volumes:
+      - ./:/load-test
+
+networks:
+  default:
+    internal: true
