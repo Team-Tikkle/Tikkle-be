@@ -15,6 +15,7 @@ on:
       - "docs/**" # 문서와 화면 캡처
       - ".gitignore"
       - "docker-compose.local.yml" # 로컬 개발용
+      - "load-test/**" # 로컬 부하 측정 도구
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/dependabot.yml"
       - ".github/workflows/ci.yml" # PR 테스트
